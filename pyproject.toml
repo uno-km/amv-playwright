@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "amv-playwright"
-version = "2.0.0"
+version = "2.0.1"
 description = "Production-grade Playwright & Chromium browser automation and stealth runtime optimizer for Android Termux (Dual-Engine Python & Node.js)"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -29,8 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/uno-km/amv-playwright"
-Documentation = "https://uno-km.github.io/amv-playwright/"
+Homepage = "https://ameva.pro/lib/playwright/"
+Documentation = "https://ameva.pro/lib/playwright/"
 Repository = "https://github.com/uno-km/amv-playwright"
 "Bug Tracker" = "https://github.com/uno-km/amv-playwright/issues"
 

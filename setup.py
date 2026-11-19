@@ -13,7 +13,7 @@ if os.path.exists("README.md"):
 
 setup(
     name="amv-playwright",
-    version="1.81.2",
+    version="2.0.1",
     description="Production-grade Playwright & Chromium browser automation and stealth runtime optimizer for Android Termux (Dual-Engine Python & Node.js)",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -21,7 +21,7 @@ setup(
     author_email="hosequelbo@gmail.com",
     url="https://github.com/uno-km/amv-playwright",
     project_urls={
-        "Documentation": "https://uno-km.github.io/amv-playwright/",
+        "Documentation": "https://ameva.pro/lib/playwright/",
         "npm Package": "https://www.npmjs.com/package/amv-playwright",
         "Bug Tracker": "https://github.com/uno-km/amv-playwright/issues",
         "Source": "https://github.com/uno-km/amv-playwright",

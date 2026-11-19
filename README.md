@@ -876,7 +876,7 @@ if __name__ == "__main__":
 
 ## 🌌 The AMEVA Mobile AI & Automation Ecosystem
 
-* **🎨 [AMV-Diffusion](https://github.com/uno-km/amv-diffusion)** ([PyPI](https://pypi.org/project/amv-diffusion/) | [npm](https://www.npmjs.com/package/amv-diffusion) | [📖 Official Docs](https://uno-km.github.io/amv-diffusion/)): Production-grade on-device Stable Diffusion AI image generation pipeline for Android Termux & Samsung Galaxy without root or PRoot.
+* **🎨 [AMV-Diffusion](https://github.com/uno-km/amv-diffusion)** ([PyPI](https://pypi.org/project/amv-diffusion/) | [npm](https://www.npmjs.com/package/amv-diffusion) | [📖 Official Docs](https://ameva.pro/lib/playwright/)): Production-grade on-device Stable Diffusion AI image generation pipeline for Android Termux & Samsung Galaxy without root or PRoot.
   * **Python:** `pip install amv-diffusion && amv-diffusion-install`
   * **Node.js:** `npm install -g amv-diffusion && npx amv-diffusion install`
 
@@ -902,4 +902,4 @@ AMEVA is an independent open-source public good governed under the **AMEVA Open-
 
 - **Open Collective (Non-Profit 501(c)(6))**: [https://opencollective.com/ameva-fund](https://opencollective.com/ameva-fund)
 - **GitHub Sponsors**: [https://github.com/sponsors/uno-km](https://github.com/sponsors/uno-km)
-- **Official Foundation Portal**: [https://uno-km.vercel.app/docs/foundation/sponsorship.html](https://uno-km.vercel.app/docs/foundation/sponsorship.html)
+- **Official Foundation Portal**: [https://ameva.pro/docs/foundation/sponsorship.html](https://ameva.pro/docs/foundation/sponsorship.html)
