@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## v2.0.3 (2026-12-29) — Exact version strings and current package names
 
 ### Fixed
+- Closing the browser and the asynchronous cleaning stopped with an `AttributeError` on Python 3.8.
 - Python and Node.js no longer take each other's running sessions for dead ones and end their browsers.
 - `reap` ends only the browsers of programs that are no longer running, and no other process that merely mentions a session flag.
 - `standalone_mode` launches; before, Playwright refused the profile argument every time.

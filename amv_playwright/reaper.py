@@ -392,12 +392,12 @@ class ProcessReaper:
     @classmethod
     async def reap_session_zombies_async(cls, session_token: str) -> int:
         """Non-blocking asynchronous version of reap_session_zombies offloaded to worker thread."""
-        return await asyncio.to_thread(cls.reap_session_zombies, session_token)
+        return await asyncio.get_running_loop().run_in_executor(None, cls.reap_session_zombies, session_token)
 
     @classmethod
     async def kill_all_tracked_async(cls) -> None:
         """Non-blocking asynchronous version of kill_all_tracked offloaded to worker thread."""
-        await asyncio.to_thread(cls.kill_all_tracked)
+        await asyncio.get_running_loop().run_in_executor(None, cls.kill_all_tracked)
 
     @staticmethod
     def _scan_proc_for_sessions(session_tokens: Set[str]) -> Set[int]:

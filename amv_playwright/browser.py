@@ -456,7 +456,7 @@ async def async_playwright_termux():
             yield p
         finally:
             # Offload process cleanup to worker thread to prevent event-loop freezing
-            await asyncio.to_thread(_end_instance_sessions, p)
+            await asyncio.get_running_loop().run_in_executor(None, _end_instance_sessions, p)
 
 @contextmanager
 def sync_playwright_termux():
