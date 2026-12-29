@@ -13,4 +13,4 @@ def test_no_module_uses_an_undefined_name():
     from pathlib import Path
     package = Path(__file__).resolve().parents[1] / "amv_playwright"
     done = subprocess.run([sys.executable, "-m", "pyflakes", str(package)], capture_output=True, text=True)
-    assert [line for line in done.stdout.splitlines() if "undefined name" in line] == []
+    assert [line for line in done.stdout.splitlines() if "undefined name '" in line] == []
