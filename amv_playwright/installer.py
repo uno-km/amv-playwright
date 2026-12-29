@@ -7,6 +7,7 @@ aarch64/x86_64 bypass wheels, and JS platform patches with exponential backoff a
 """
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -16,7 +17,8 @@ import tempfile
 import urllib.request
 from typing import Tuple, Optional, List
 
-from .exceptions import InstallationError, UnsupportedPlatformError, PatchingError
+from .cli_runner import run_command
+from .exceptions import InstallationError, UnsupportedPlatformError, PatchingError, StorageExhaustionError
 from .platform import (
     is_termux,
     get_cpu_architecture,
@@ -26,6 +28,8 @@ from .platform import (
     check_preflight_storage,
 )
 from .patcher import apply_core_bundle_patch, is_core_bundle_patched, locate_playwright_package_dir, cleanup_backup
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PLAYWRIGHT_VERSION: str = "1.48.0"
 VERIFIED_COMPATIBLE_VERSIONS: Tuple[str, ...] = ("1.50.0", "1.49.0", "1.48.0", "1.47.0", "1.40.0")
@@ -158,11 +162,13 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
     print("[*] [Phase 1/2] Bootstrapping 'x11-repo' and synchronizing Termux package index...")
     x11_cmd = [pkg_bin, "install", "-y", "x11-repo"]
     try:
-        subprocess.run(x11_cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_SECONDS)
-        # Update package lists so APT discovers chromium inside the x11 repository
-        update_cmd = [pkg_bin, "update", "-y"]
-        subprocess.run(update_cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_SECONDS)
-    except Exception as e:
+        # pkg takes minutes on a phone, so its output goes straight to the terminal.
+        # The update is what makes APT see chromium inside the x11 repository.
+        for phase_cmd in (x11_cmd, [pkg_bin, "update", "-y"]):
+            res = subprocess.run(phase_cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
+            if res.returncode != 0:
+                print(f"[!] 'pkg {phase_cmd[1]}' exit code {res.returncode} (its output is above). Continuing.")
+    except (OSError, subprocess.SubprocessError) as e:
         logger.warning("Phase 1 x11-repo bootstrap encountered warning (will proceed to main install): %s", e)
 
     # -------------------------------------------------------------------------
@@ -177,7 +183,7 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
     
     for attempt in range(1, MAX_NETWORK_RETRIES + 1):
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_SECONDS)
+            res = subprocess.run(cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
             if res.returncode == 0:
                 print("[+] System package installation succeeded.")
                 return
@@ -187,13 +193,12 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
             if apt_bin:
                 print(f"[!] 'pkg install' encountered errors. Attempting Tier 2 recovery with '{apt_bin} install --fix-missing'...")
                 fix_cmd = [apt_bin, "install", "-y", "--fix-missing"] + packages
-                fix_res = subprocess.run(fix_cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_SECONDS)
+                fix_res = subprocess.run(fix_cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
                 if fix_res.returncode == 0:
                     print("[+] Tier 2 package recovery succeeded.")
                     return
 
             if attempt == MAX_NETWORK_RETRIES:
-                raw_out = (res.stderr or res.stdout or "No output captured").strip()
                 print("\n" + "=" * 65)
                 print(" [!] CRITICAL: Termux Package Mirror Error")
                 print(" 👉 Run 'termux-change-repo' in Termux to switch to a healthy mirror")
@@ -203,7 +208,7 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
                 msg = _format_error_report(
                     phase="Native System Package Provisioning (pkg install)",
                     reason=f"'pkg install' exited with non-zero status code {res.returncode} after {MAX_NETWORK_RETRIES} attempts (possible mirror 404 or network outage).",
-                    details=raw_out,
+                    details="See the pkg output above.",
                     remedies=[
                         "Switch package mirror: Run 'termux-change-repo' and pick a fast mirror",
                         "Update repository index: Run 'pkg update -y'",
@@ -212,7 +217,8 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
                     ]
                 )
                 raise InstallationError(msg)
-            print(f"[!] pkg install failed (attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying in {2 ** attempt}s...")
+            print(f"[!] pkg install failed with exit code {res.returncode}, see its output above "
+                  f"(attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying in {2 ** attempt}s...")
             time.sleep(2 ** attempt)
         except subprocess.TimeoutExpired as e:
             if attempt == MAX_NETWORK_RETRIES:
@@ -225,7 +231,8 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
                     ]
                 )
                 raise InstallationError(msg) from e
-                raise InstallationError(msg) from e
+            print(f"[!] pkg install did not finish within {SUBPROCESS_TIMEOUT_SECONDS}s "
+                  f"(attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying...")
 
 def install_playwright_wheel(version: Optional[str] = None) -> None:
     """Download architecture wheel with retry, rename to bypass platform checks, and install."""
@@ -346,8 +353,8 @@ def run_installation_pipeline(version: Optional[str] = None) -> None:
                 reason=str(e),
                 remedies=[
                     "Clean cached apt/pkg packages: pkg clean",
-                    "Clean temporary directory: rm -rf $TMPDIR/* /tmp/*",
-                    "Remove unused pip cache: pip cache purge"
+                    "Remove the pip cache: pip cache purge",
+                    "Delete large files of your own that you no longer need."
                 ]
             )
             raise InstallationError(msg) from e
@@ -507,18 +514,38 @@ run_doctor = doctor
 check_health = doctor
 
 
-def doctor_command() -> int:
-    """Console script: exit status 0 when healthy, 1 otherwise."""
-    return 0 if doctor() else 1
+def doctor_command(argv: Optional[List[str]] = None) -> int:
+    """Console script `amv-playwright-doctor`: exit status 0 when healthy, 1 otherwise."""
+    return run_command(
+        "amv-playwright-doctor",
+        "Check Termux, Node.js, Chromium, the Playwright package and its platform patch.",
+        argv,
+        lambda args: 0 if doctor() else 1,
+    )
+
+
+def add_install_arguments(parser) -> None:
+    parser.add_argument(
+        "--version",
+        metavar="VERSION",
+        help=f"Playwright version to install, or 'latest' (default: {DEFAULT_PLAYWRIGHT_VERSION}).",
+    )
+
+
+def install_command(argv: Optional[List[str]] = None) -> int:
+    """Console script `amv-playwright-install`."""
+    return run_command(
+        "amv-playwright-install",
+        "Install Chromium, Node.js, the Playwright wheel and the platform patch.",
+        argv,
+        lambda args: run_installation_pipeline(version=args.version),
+        add_install_arguments,
+    )
+
 
 if __name__ == "__main__":
+    # `python -m amv_playwright.installer [doctor | VERSION]`
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("doctor", "--doctor", "-d"):
-        healthy = doctor()
-        sys.exit(0 if healthy else 1)
-    else:
-        try:
-            target_version = sys.argv[1] if len(sys.argv) > 1 else None
-            run_installation_pipeline(version=target_version)
-        except Exception as err:
-            print(f"\n{err}", file=sys.stderr)
-            sys.exit(1)
+        sys.exit(doctor_command(sys.argv[2:]))
+    positional = len(sys.argv) > 1 and not sys.argv[1].startswith("-")
+    sys.exit(install_command(["--version", *sys.argv[1:]] if positional else sys.argv[1:]))

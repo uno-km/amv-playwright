@@ -57,7 +57,7 @@ asyncio.run(main())
 | `jitless` | Runs V8 without JIT. On by default on Android 10+, where the JIT of Termux Chromium is normally blocked. |
 | `single_process` | All tabs in one process. On by default on Android 14+, which limits the number of child processes. |
 | `low_memory_mode` | 128 MB V8 heap and one renderer. |
-| `standalone_mode` | Temporary profile, removed on close, and flags against background throttling. |
+| `standalone_mode` | Flags against background throttling. The profile is temporary and removed on close, as with every `launch()`. |
 | `wake_lock` | Holds the Termux wake lock while the browser runs and releases it afterwards, also if you had set it yourself: Termux has only one. |
 | `stealth` | Adds flags that hide the automation indicator. |
 | `bypass_tunnel`, `dns_server` | Resolves names by direct UDP queries to `dns_server` through a local proxy, for when a VPN breaks DNS. |
@@ -87,12 +87,12 @@ asyncio.run(main())
 | Command | Options [default] |
 | :--- | :--- |
 | `doctor` | - |
-| `install` | - |
+| `install` | `--version` [1.48.0] |
 | `patch` | - |
 | `reap` | - |
 | `crawl` | `url`, `-s`, `--selector`, `--bypass-tunnel`, `--tunnel-bypass`, `--dns`, `--dns-server` [8.8.8.8], `--timeout` [30000] |
 
-`amv-playwright-install`, `amv-playwright-doctor`, `amv-playwright-patch` and `amv-playwright-reap` do the same as the subcommands. With `amv-component-sdk`, `amv-playwright component` and `amv-playwright instance` are available. The npm command has `crawl`, `install`, `doctor`, `reap` and `help`.
+`amv-playwright-install`, `amv-playwright-doctor`, `amv-playwright-patch` and `amv-playwright-reap` do the same as the subcommands. Commands exit 0 on success, 1 on failure (`doctor`: unhealthy) and 130 on Ctrl+C. `reap` ends only the browsers of sessions whose program is no longer running. With `amv-component-sdk`, `amv-playwright component` and `amv-playwright instance` are available; `instance start` and `drain` answer that they are not supported, because a browser belongs to the program that launches it. The npm command has `crawl`, `install`, `doctor`, `reap` and `help`.
 
 ---
 

@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## v2.0.3 (2026-12-29) — Exact version strings and current package names
 
 ### Fixed
+- Python and Node.js no longer take each other's running sessions for dead ones and end their browsers.
+- `reap` ends only the browsers of programs that are no longer running, and no other process that merely mentions a session flag.
+- `standalone_mode` launches; before, Playwright refused the profile argument every time.
+- `--help` of `amv-playwright-install`, `-patch`, `-doctor` and `-reap` shows help instead of running; `install` takes `--version`.
+- Installation errors are a report without a traceback, `pkg` output is shown, and no advice says to delete all temporary files.
+- A failed or interrupted `crawl` prints one line; `amv-playwright doctor` and the npm `doctor` exit 1 when unhealthy.
+- `instance start` and `instance drain` answer "not supported" instead of failing or recording a browser that does not exist.
+- Node: `launch()` no longer swallows unhandled rejections or takes over uncaught exceptions of your program.
+- Leaving `async_playwright_termux()` ends only the browsers launched with it, not those of other contexts.
+- Node: an argument value that contains `=` is no longer cut, and closed browsers are no longer tracked.
+- Node: `crawl` refuses unknown or incomplete options, and `--help` after a command no longer runs it.
 - `amv-playwright-doctor` no longer switches the Termux wake lock on and off. That ended a lock that the user had set.
 - No program file in the wheel has Windows line endings any more (`amv_playwright/__main__.py` in 2.0.2).
 - `__version__` and every other version string now state the version of the package (Python `2.0.0`, Node.js `1.81.0` before). A test compares them.

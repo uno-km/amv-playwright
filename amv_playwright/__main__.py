@@ -6,8 +6,10 @@
 import sys
 import argparse
 from amv_playwright import __version__
-from amv_playwright.installer import doctor, run_installation_pipeline
+from amv_playwright.cli_runner import INTERRUPTED_EXIT_STATUS, run_action
+from amv_playwright.installer import add_install_arguments, doctor, run_installation_pipeline
 from amv_playwright.patcher import cli_patch_core_bundle
+from amv_playwright.exceptions import TermuxPlaywrightError
 from amv_playwright.reaper import cli_reap_orphans
 
 def cli_crawl(url: str, selector: str = None, bypass_tunnel: bool = False, dns_server: str = "8.8.8.8", timeout: int = 30000):
@@ -36,7 +38,11 @@ def cli_crawl(url: str, selector: str = None, bypass_tunnel: bool = False, dns_s
                 print(f"[+] Navigation completed. HTTP Status: {status}")
 
                 if selector:
-                    el = await page.wait_for_selector(selector, timeout=min(timeout, 10000))
+                    try:
+                        el = await page.wait_for_selector(selector, timeout=min(timeout, 10000))
+                    except Exception as err:
+                        reason = str(err).splitlines()[0]
+                        raise TermuxPlaywrightError(f"selector '{selector}' was not found: {reason}") from err
                     if el:
                         tag = await el.evaluate("e => e.tagName")  # input_value() raises on other elements
                         val = await el.input_value() if tag in ("INPUT", "TEXTAREA", "SELECT") else None
@@ -65,7 +71,8 @@ def main(argv=None):
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
     subparsers.add_parser("doctor", help="Inspect Termux environment, Node.js, Chromium, and Bionic patch health")
-    subparsers.add_parser("install", help="Run 1-Click Termux Playwright automatic installation pipeline")
+    install_parser = subparsers.add_parser("install", help="Run 1-Click Termux Playwright automatic installation pipeline")
+    add_install_arguments(install_parser)
     subparsers.add_parser("patch", help="Apply or verify Bionic bypass patch to Playwright coreBundle.js")
     subparsers.add_parser("reap", help="Reap and kill lingering orphan/zombie Chromium browser processes")
 
@@ -83,26 +90,34 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
-        doctor()
-    elif args.command == "install":
-        run_installation_pipeline()
-    elif args.command == "patch":
-        cli_patch_core_bundle()
-    elif args.command == "reap":
-        cli_reap_orphans()
-    elif args.command == "crawl":
-        cli_crawl(
-            url=args.url,
-            selector=args.selector,
-            bypass_tunnel=args.bypass_tunnel,
-            dns_server=args.dns_server,
-            timeout=args.timeout,
-        )
-    else:
-        parser.print_help()
-        return 1
+        return run_action(lambda: 0 if doctor() else 1)
+    if args.command == "install":
+        return run_action(lambda: run_installation_pipeline(version=args.version))
+    if args.command == "patch":
+        return run_action(cli_patch_core_bundle)
+    if args.command == "reap":
+        return run_action(cli_reap_orphans)
+    if args.command == "crawl":
+        try:
+            cli_crawl(
+                url=args.url,
+                selector=args.selector,
+                bypass_tunnel=args.bypass_tunnel,
+                dns_server=args.dns_server,
+                timeout=args.timeout,
+            )
+        except KeyboardInterrupt:
+            print("[-] Interrupted.", file=sys.stderr)
+            return INTERRUPTED_EXIT_STATUS
+        except Exception as err:
+            # Anything a web page or the network can cause: one line, the call log adds nothing here.
+            reason = (str(err).strip() or type(err).__name__).splitlines()[0]
+            print(f"[-] Crawl failed: {reason}", file=sys.stderr)
+            return 1
+        return 0
 
-    return 0
+    parser.print_help()
+    return 1
 
 if __name__ == "__main__":
     sys.exit(main())

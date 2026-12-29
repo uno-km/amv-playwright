@@ -43,10 +43,11 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'amv-playwright-install=amv_playwright.installer:run_installation_pipeline',
-            'amv-playwright-patch=amv_playwright.patcher:cli_patch_core_bundle',
+            'amv-playwright=amv_playwright.cli_protocol:main',
+            'amv-playwright-install=amv_playwright.installer:install_command',
+            'amv-playwright-patch=amv_playwright.patcher:patch_command',
             'amv-playwright-doctor=amv_playwright.installer:doctor_command',
-            'amv-playwright-reap=amv_playwright.reaper:cli_reap_orphans',
+            'amv-playwright-reap=amv_playwright.reaper:reap_command',
         ],
     },
     classifiers=[

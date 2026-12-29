@@ -12,6 +12,7 @@ import stat
 import shutil
 import importlib.util
 from typing import Optional, List
+from .cli_runner import run_command
 from .exceptions import PatchingError
 
 logger = logging.getLogger(__name__)
@@ -214,3 +215,12 @@ def cli_patch_core_bundle() -> None:
         print(f"[-] Patching failed: {e}", file=sys.stderr)
         sys.exit(1)
 
+
+def patch_command(argv: Optional[List[str]] = None) -> int:
+    """Console script `amv-playwright-patch`."""
+    return run_command(
+        "amv-playwright-patch",
+        "Patch coreBundle.js of the installed Playwright so that it accepts Android.",
+        argv,
+        lambda args: cli_patch_core_bundle(),
+    )

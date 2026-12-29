@@ -31,6 +31,7 @@ function printBanner() {
 }
 
 function runDoctor() {
+    let healthy = true;
     printBanner();
     const termux = isTermux();
     console.log(`[1/6] Operating Environment: ${termux ? 'Android Termux (Native Bionic)' : 'Standard Desktop OS'}`);
@@ -39,6 +40,7 @@ function runDoctor() {
         const arch = getCpuArchitecture();
         console.log(`[2/6] CPU Architecture:      ${arch} (Supported)`);
     } catch (e) {
+        healthy = false;
         console.log(`[2/6] CPU Architecture:      ERROR (${e.message})`);
     }
 
@@ -54,6 +56,7 @@ function runDoctor() {
         const nodeVer = process.version;
         console.log(`[4/6] Node.js Executable:    ${nodePath} (${nodeVer})`);
     } catch (e) {
+        healthy = false;
         console.log(`[4/6] Node.js Executable:    NOT FOUND (${e.message})`);
     }
 
@@ -62,6 +65,7 @@ function runDoctor() {
         const chromeVer = getInstalledChromiumVersion();
         console.log(`[5/6] Chromium Executable:   ${chromePath} (Version: ${chromeVer})`);
     } catch (e) {
+        healthy = false;
         console.log(`[5/6] Chromium Executable:   NOT FOUND (${e.message})`);
     }
 
@@ -70,7 +74,8 @@ function runDoctor() {
     console.log(`[6/6] Process Session Ledger: Cleaned ${reaped} orphaned crash sessions.`);
 
     console.log('----------------------------------------------------');
-    console.log('Diagnostic result: Everything is healthy and ready!');
+    console.log(healthy ? 'Diagnostic result: Everything is healthy and ready!' : 'Diagnostic result: UNHEALTHY, see above.');
+    if (!healthy) process.exitCode = 1;
     console.log('====================================================\n');
 }
 
@@ -83,7 +88,8 @@ function runInstall() {
         try {
             execSync('pkg update -y && pkg install -y x11-repo && pkg update -y && pkg install -y chromium nodejs-lts termux-api procps', { stdio: 'inherit' });
         } catch (e) {
-            console.warn('[AMV-Playwright] Warning: Failed to run pkg update/install automatically.');
+            console.warn(`[AMV-Playwright] pkg update/install failed (exit code ${e.status}), see its output above.`);
+            process.exitCode = 1;
         }
     } else {
         console.log('[1/2] Non-Termux desktop OS detected. Skipping pkg install.');
@@ -122,31 +128,44 @@ Examples:
 `);
 }
 
+/** @returns {object} options of `crawl`; throws on an unknown option or a missing value */
+function parseCrawlArgs(crawlArgs) {
+    const parsed = { url: null, bypassTunnel: false, dnsServer: '8.8.8.8', selector: null, timeout: 30000 };
+    const valueOptions = { '--dns': 'dnsServer', '--dns-server': 'dnsServer', '-s': 'selector', '--selector': 'selector', '--timeout': 'timeout' };
+    for (let i = 0; i < crawlArgs.length; i++) {
+        const arg = crawlArgs[i];
+        if (arg === '--bypass-tunnel' || arg === '--tunnel-bypass') {
+            parsed.bypassTunnel = true;
+        } else if (Object.hasOwn(valueOptions, arg)) {
+            const value = crawlArgs[++i];
+            if (value === undefined) throw new Error(`${arg} needs a value`);
+            parsed[valueOptions[arg]] = value;
+        } else if (!arg.startsWith('-') && !parsed.url) {
+            parsed.url = arg;
+        } else {
+            throw new Error(`unknown argument: ${arg}`);
+        }
+    }
+    if (!parsed.url) throw new Error('crawl requires a URL, e.g. amv-playwright crawl https://example.com');
+    if (!/^\d+$/.test(String(parsed.timeout))) throw new Error(`--timeout must be a number of milliseconds, got ${parsed.timeout}`);
+    parsed.timeout = Number(parsed.timeout);
+    return parsed;
+}
+
 async function runCrawl(crawlArgs) {
-    const url = crawlArgs.find(a => !a.startsWith('-'));
-    if (!url) {
-        console.error('Error: crawl command requires a URL argument. e.g. amv-playwright crawl https://example.com');
+    let parsed;
+    try {
+        parsed = parseCrawlArgs(crawlArgs);
+    } catch (e) {
+        console.error(`[-] ${e.message}`);
         process.exit(1);
     }
-
-    const bypassTunnel = crawlArgs.includes('--bypass-tunnel') || crawlArgs.includes('--tunnel-bypass');
-    let dnsServer = '8.8.8.8';
-    const dnsIdx = crawlArgs.findIndex(a => a === '--dns' || a === '--dns-server');
-    if (dnsIdx !== -1 && crawlArgs[dnsIdx + 1]) {
-        dnsServer = crawlArgs[dnsIdx + 1];
-    }
-
-    let selector = null;
-    const selIdx = crawlArgs.findIndex(a => a === '-s' || a === '--selector');
-    if (selIdx !== -1 && crawlArgs[selIdx + 1]) {
-        selector = crawlArgs[selIdx + 1];
-    }
-
-    let timeout = 30000;
-    const toIdx = crawlArgs.findIndex(a => a === '--timeout');
-    if (toIdx !== -1 && crawlArgs[toIdx + 1]) {
-        timeout = parseInt(crawlArgs[toIdx + 1], 10) || 30000;
-    }
+    const { url, bypassTunnel, dnsServer, selector, timeout } = parsed;
+    // Before launch(), so that this runs first; process.exit() then ends the browser.
+    process.on('SIGINT', () => {
+        console.error('[-] Interrupted.');
+        process.exit(130);
+    });
 
     console.log(`[*] amv-playwright crawl (Node.js): ${url}`);
     if (bypassTunnel) {
@@ -156,8 +175,9 @@ async function runCrawl(crawlArgs) {
     }
 
     const { launch } = require('../lib/browser');
+    let browser = null;
     try {
-        const browser = await launch(null, {
+        browser = await launch(null, {
             headless: true,
             bypassTunnel,
             dnsServer
@@ -167,7 +187,9 @@ async function runCrawl(crawlArgs) {
         console.log(`[+] Navigation completed. HTTP Status: ${resp ? resp.status() : 'unknown'}`);
 
         if (selector) {
-            const el = await page.waitForSelector(selector, { timeout: Math.min(timeout, 10000) });
+            const el = await page.waitForSelector(selector, { timeout: Math.min(timeout, 10000) }).catch((e) => {
+                throw new Error(`selector '${selector}' was not found: ${e.message.split('\n')[0]}`);
+            });
             if (el) {
                 const val = await el.inputValue().catch(() => null);
                 const txt = await el.textContent().catch(() => null);
@@ -179,10 +201,11 @@ async function runCrawl(crawlArgs) {
             const title = await page.title();
             console.log(`[+] Page Title: ${title}`);
         }
-        await browser.close();
     } catch (err) {
-        console.error(`[-] Crawl failed: ${err.message}`);
-        process.exit(1);
+        console.error(`[-] Crawl failed: ${String(err.message).split('\n')[0]}`);
+        process.exitCode = 1;
+    } finally {
+        if (browser) await browser.close();
     }
 }
 
@@ -191,7 +214,8 @@ const args = process.argv.slice(2);
 const invoked = path.basename(process.argv[1] || '').replace(/\.(c?js|cmd)$/, '').replace('amv-playwright-', '');
 const command = args[0] || (['install', 'doctor', 'reap'].includes(invoked) ? invoked : 'doctor');
 
-switch (command) {
+// --help must not start the command it asks about
+switch (args.includes('--help') || args.includes('-h') ? 'help' : command) {
     case 'crawl':
     case '--crawl':
         runCrawl(args.slice(1));

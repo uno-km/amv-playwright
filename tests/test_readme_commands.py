@@ -59,4 +59,5 @@ def test_doctor_command_exit_status(monkeypatch, healthy, status):
     from amv_playwright import installer
 
     monkeypatch.setattr(installer, "doctor", lambda: healthy)
+    monkeypatch.setattr("sys.argv", ["amv-playwright-doctor"])  # it now parses its arguments
     assert installer.doctor_command() == status

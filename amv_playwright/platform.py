@@ -187,8 +187,8 @@ def check_preflight_storage(target_dir: Optional[str] = None, min_mb: Optional[i
             raise StorageExhaustionError(
                 f"Insufficient disk space in '{actual_path}': {free_mb}MB available, "
                 f"minimum required: {required_mb}MB. "
-                f"Free up storage via 'pkg clean' / 'rm -rf $TMPDIR/*', or "
-                f"override via TERMUX_PLAYWRIGHT_MIN_STORAGE_MB environment variable."
+                f"Free up storage with 'pkg clean', 'pip cache purge' or by deleting large files "
+                f"of your own, or override via TERMUX_PLAYWRIGHT_MIN_STORAGE_MB environment variable."
             )
         return free_mb
     except StorageExhaustionError:
