@@ -15,7 +15,7 @@ export interface TermuxLaunchOptions extends LaunchOptions {
     jitless?: boolean;
     /** Disables SSL certificate validation for legacy root certificates. */
     ignoreCertificateErrors?: boolean;
-    /** Creates clean-room ephemeral profile in /tmp/tp_solo_* and auto-purges completely on exit. */
+    /** Adds the flags against background throttling. Playwright gives every launch() a temporary profile. */
     standaloneMode?: boolean;
     /** Automatically acquires and releases Termux CPU WakeLock for session duration. */
     wakeLock?: boolean;

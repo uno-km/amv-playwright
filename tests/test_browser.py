@@ -470,11 +470,8 @@ async def test_launch_async_standalone_mode_and_wake_lock(monkeypatch):
     _, kwargs = mock_playwright.chromium.launch.call_args
     # Check standalone flags
     assert "--disable-background-timer-throttling" in kwargs["args"]
-    # Check ephemeral profile dir injected
-    user_data_args = [a for a in kwargs["args"] if a.startswith("--user-data-dir=")]
-    assert len(user_data_args) == 1
-    ephemeral_dir = user_data_args[0].split("=")[1]
-    assert "tp_solo_" in ephemeral_dir
+    # No profile argument: Playwright refuses it in launch() and makes a temporary one itself
+    assert not [a for a in kwargs["args"] if a.startswith("--user-data-dir")]
 
     # Trigger disconnect
     for cb in disconnect_callbacks:
@@ -492,6 +489,7 @@ def test_purge_stale_ephemeral_profiles(tmp_path, monkeypatch):
     from amv_playwright.reaper import ProcessReaper
 
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(tmp_path / "ledger"))
 
     # 1. Stale profile (older than 60s)
     stale_dir = tmp_path / "tp_solo_stale123"
@@ -526,7 +524,7 @@ def test_purge_stale_ephemeral_profiles(tmp_path, monkeypatch):
         lambda token: {9999} if token == "fresh456" else set()
     )
 
-    purged = _purge_stale_ephemeral_profiles(max_age_seconds=60.0)
+    purged = _purge_stale_ephemeral_profiles()
     assert purged == 2
     assert not stale_dir.exists()
     assert not crash_dir.exists()
@@ -612,7 +610,7 @@ async def test_launch_storage_exhaustion_auto_purge_rescue(monkeypatch):
         return 100
 
     monkeypatch.setattr("amv_playwright.browser.check_preflight_storage", mock_check_storage)
-    monkeypatch.setattr("amv_playwright.browser._purge_stale_ephemeral_profiles", lambda max_age_seconds: 2)
+    monkeypatch.setattr("amv_playwright.browser._purge_stale_ephemeral_profiles", lambda: 2)
 
     mock_browser = MagicMock()
     mock_playwright = MagicMock()
@@ -623,3 +621,75 @@ async def test_launch_storage_exhaustion_auto_purge_rescue(monkeypatch):
     assert check_calls == 2
 
 
+def _refuses_profile_argument(**kwargs):
+    """What Playwright's chromium.launch() does."""
+    from unittest.mock import MagicMock
+    if any(a.startswith("--user-data-dir") for a in kwargs["args"]):
+        raise RuntimeError("Pass userDataDir parameter to launchPersistentContext")
+    return MagicMock()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_standalone_mode_launches(monkeypatch, asynchronous):
+    import asyncio
+    from unittest.mock import MagicMock
+    from amv_playwright.browser import launch, launch_sync
+
+    monkeypatch.setattr("amv_playwright.browser.is_termux", lambda: False)
+    mock_playwright = MagicMock()
+    if asynchronous:
+        async def mock_launch(**kwargs):
+            return _refuses_profile_argument(**kwargs)
+        mock_playwright.chromium.launch = mock_launch
+        assert asyncio.run(launch(mock_playwright, standalone_mode=True))
+    else:
+        mock_playwright.chromium.launch = _refuses_profile_argument
+        assert launch_sync(mock_playwright, standalone_mode=True)
+
+
+def test_purge_keeps_an_old_profile_of_a_running_program(tmp_path, monkeypatch):
+    import os
+    from amv_playwright.browser import _purge_stale_ephemeral_profiles
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(tmp_path / "ledger"))
+    monkeypatch.setattr(ProcessReaper, "discover_session_pids", lambda token: set())
+    monkeypatch.setattr("amv_playwright.reaper._pid_alive", lambda pid: True)
+    profile = tmp_path / "tp_solo_other"
+    profile.mkdir()
+    os.utime(str(profile), (1.0, 1.0))
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "ledger" / "other.session").write_text("pid=4242\n", encoding="utf-8")
+
+    assert _purge_stale_ephemeral_profiles() == 0
+    assert profile.exists()
+
+
+def test_leaving_one_context_keeps_the_browsers_of_another(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from amv_playwright.browser import launch_sync, sync_playwright_termux
+
+    ended = []
+    monkeypatch.setattr("amv_playwright.browser.is_termux", lambda: False)
+    monkeypatch.setattr(ProcessReaper, "reap_session_zombies", lambda tok: ended.append(tok) or 0)
+    # entries left by other tests are dead sessions and would be reaped too
+    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(tmp_path))
+    instances = [MagicMock(), MagicMock()]
+    contexts = []
+    for instance in instances:
+        manager = MagicMock()
+        manager.__enter__.return_value = instance
+        contexts.append(manager)
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: contexts.pop(0))
+
+    def token_of(instance):
+        args = instance.chromium.launch.call_args.kwargs["args"]
+        return [a for a in args if a.startswith("--termux-session-id=")][0].split("=")[1]
+
+    with sync_playwright_termux() as first:
+        launch_sync(first)
+        with sync_playwright_termux() as second:
+            launch_sync(second)
+        assert ended == [token_of(second)]
+        assert token_of(first) in ProcessReaper._tracked_sessions
+    assert ended == [token_of(second), token_of(first)]

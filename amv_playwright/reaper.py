@@ -20,7 +20,8 @@ import tempfile
 import threading
 import logging
 import warnings
-from typing import Set, Optional, Callable, Dict, Any, List
+from typing import Set, Optional, Callable, Dict, Any, List, Tuple
+from .cli_runner import run_command
 from .exceptions import ProcessLifecycleError
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,62 @@ logger = logging.getLogger(__name__)
 SIGKILL_SIGNAL = getattr(signal, "SIGKILL", 9)
 SIGTERM_SIGNAL = getattr(signal, "SIGTERM", 15)
 WNOHANG_FLAG = getattr(os, "WNOHANG", 1)
+
+SESSION_FLAG_PREFIX = "--termux-session-id="
+CHROMIUM_EXECUTABLE_NAMES = frozenset({
+    "chrome", "chromium", "chromium-browser", "google-chrome", "headless_shell",
+    "chrome-headless-shell", "msedge", "chrome.exe", "msedge.exe",
+})
+
+
+def _is_session_process(argv: List[str], session_token: Optional[str] = None) -> bool:
+    """True for a Chromium executable that carries the session flag as one of its arguments.
+
+    A command line that only contains the text (grep, an editor, a shell) is not one.
+    Without a token, any session of this package matches.
+    """
+    # Chromium children rewrite their command line into one space separated string.
+    if len(argv) == 1:
+        argv = argv[0].split()
+    # Google Play Termux starts programs through the system linker.
+    if len(argv) > 1 and os.path.basename(argv[0]) in ("linker", "linker64"):
+        argv = argv[1:]
+    if not argv or os.path.basename(argv[0]) not in CHROMIUM_EXECUTABLE_NAMES:
+        return False
+    if session_token is None:
+        return any(a.startswith(SESSION_FLAG_PREFIX) for a in argv[1:])
+    return SESSION_FLAG_PREFIX + session_token in argv[1:]
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True  # the process exists but belongs to another user
+    except OSError:
+        return False
+    return True
+
+
+def _read_ledger_owner(path: str) -> Optional[int]:
+    """Owner PID of a ledger entry, from a "pid=N" line (Python) or a bare first line (Node).
+
+    Returns None when no PID can be read.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f.read(4096).splitlines()]
+    except (OSError, UnicodeDecodeError) as read_err:
+        logger.warning("Failed reading session file %s: %s", path, read_err)
+        return None
+    for index, line in enumerate(lines):
+        if line.startswith("pid="):
+            line = line[4:].strip()
+        elif index:
+            continue
+        if line.isdigit() and int(line) > 0:
+            return int(line)
+    return None
 
 # True non-blocking waitpid with WNOHANG is strictly POSIX (Linux/Termux/macOS).
 # On Windows, os.waitpid calls MSVCRT _cwait which blocks synchronously and causes hangs.
@@ -150,9 +207,10 @@ class ProcessReaper:
             os.makedirs(ledger_dir, exist_ok=True)
             entry_path = os.path.join(ledger_dir, f"{session_token}.session")
             with open(entry_path, "w", encoding="utf-8") as f:
-                f.write(f"pid={os.getpid()}\ntime={time.time()}\n")
-        except Exception as e:
-            logger.debug("Failed writing ledger entry for session '%s': %s", session_token, e)
+                # Bare first line for the Node reader, "pid=" line for the Python one (also in 2.0.3).
+                f.write(f"{os.getpid()}\npid={os.getpid()}\ntime={time.time()}\n")
+        except OSError as e:
+            logger.warning("Failed writing ledger entry for session '%s': %s", session_token, e)
 
     @classmethod
     def _remove_ledger_entry(cls, session_token: str) -> None:
@@ -166,59 +224,64 @@ class ProcessReaper:
             logger.debug("Failed removing ledger entry for session '%s': %s", session_token, e)
 
     @classmethod
+    def _dead_sessions(cls) -> List[Tuple[str, str]]:
+        """Ledger entries (token, path) whose owning process is known to be gone."""
+        dead: List[Tuple[str, str]] = []
+        ledger_dir = cls._get_ledger_dir()
+        if not os.path.isdir(ledger_dir):
+            return dead
+        try:
+            with os.scandir(ledger_dir) as entries:
+                for entry in entries:
+                    if not (entry.is_file() and entry.name.endswith(".session")):
+                        continue
+                    token = entry.name[:-len(".session")]
+                    with cls._lock:
+                        if token in cls._tracked_sessions:
+                            continue
+                    owner = _read_ledger_owner(entry.path)
+                    # An untracked entry with our own PID is from an earlier process that had this PID.
+                    if owner is None or (owner != os.getpid() and _pid_alive(owner)):
+                        continue
+                    dead.append((token, entry.path))
+        except OSError as e:
+            logger.warning("Failed scanning ledger orphans in '%s': %s", ledger_dir, e)
+        return dead
+
+    @classmethod
+    def _drop_dead_entry(cls, token: str, path: str) -> None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as rm_err:
+            logger.warning("Failed removing stale session file %s: %s", path, rm_err)
+
+    @classmethod
+    def session_owner_alive(cls, session_token: str) -> bool:
+        """True while the ledger names a running owner, or cannot be read."""
+        path = os.path.join(cls._get_ledger_dir(), f"{session_token}.session")
+        if not os.path.exists(path):
+            return False
+        owner = _read_ledger_owner(path)
+        return owner is None or _pid_alive(owner)
+
+    @classmethod
     def reap_untracked_ledger_orphans(cls) -> int:
-        """Scan disk ledger on startup for previous crashed sessions and reap remaining zombie processes.
-        
-        Even if Python was killed via SIGKILL / Android LMK without running finally handlers,
-        this method discovers orphaned sessions left in .tp_ledger, checks if the owning Python PID
-        is dead, reaps any lingering Chromium processes, and cleans up the ledger file.
-        
+        """Reap the Chromium processes of sessions whose owner process is gone.
+
+        Covers owners killed by SIGKILL / Android LMK before their cleanup ran. Sessions of
+        running programs, and entries without a readable PID, are left alone.
+
         Returns:
             int: Number of orphaned sessions recovered and reaped.
         """
         reaped_count = 0
-        ledger_dir = cls._get_ledger_dir()
-        if not os.path.isdir(ledger_dir):
-            return reaped_count
-
-        try:
-            with os.scandir(ledger_dir) as entries:
-                for entry in entries:
-                    if entry.is_file() and entry.name.endswith(".session"):
-                        token = entry.name[:-len(".session")]
-                        with cls._lock:
-                            if token in cls._tracked_sessions:
-                                continue
-                        owning_pid = None
-                        try:
-                            with open(entry.path, "r", encoding="utf-8") as f:
-                                for line in f:
-                                    if line.startswith("pid="):
-                                        val = line.split("=", 1)[1].strip()
-                                        if val.isdigit():
-                                            owning_pid = int(val)
-                        except (OSError, UnicodeDecodeError, ValueError) as read_err:
-                            logger.debug("Failed reading session file %s: %s", entry.path, read_err)
-
-                        is_owner_alive = False
-                        if owning_pid and owning_pid > 0 and owning_pid != os.getpid():
-                            try:
-                                os.kill(owning_pid, 0)
-                                is_owner_alive = True
-                            except (ProcessLookupError, PermissionError, OSError):
-                                is_owner_alive = False
-
-                        if not is_owner_alive:
-                            cls.reap_session_zombies(token)
-                            try:
-                                os.remove(entry.path)
-                            except OSError as rm_err:
-                                logger.debug("Failed removing stale session file %s: %s", entry.path, rm_err)
-                            reaped_count += 1
-                            logger.info("Auto-recovered and reaped dead session '%s' from previous crash.", token)
-        except Exception as e:
-            logger.debug("Failed scanning ledger orphans in '%s': %s", ledger_dir, e)
-
+        for token, path in cls._dead_sessions():
+            cls.reap_session_zombies(token)
+            cls._drop_dead_entry(token, path)
+            reaped_count += 1
+            logger.info("Auto-recovered and reaped dead session '%s' from previous crash.", token)
         return reaped_count
 
     @classmethod
@@ -271,127 +334,42 @@ class ProcessReaper:
 
     @classmethod
     def discover_session_pids(cls, session_token: str) -> Set[int]:
-        """Multi-tier inspection to discover PIDs specifically tagged with this session token.
-        
-        Tier 1: Direct /proc/[pid]/cmdline inspection (Fastest on Linux).
-        Tier 2: pgrep -f scanning (If procps is installed).
-        Tier 3: Wide-output ps -ef / busybox ps / ps -A fallback (Works on Android 11+ SELinux).
+        """PIDs of the Chromium processes started with this session token.
+
+        Reads /proc/[pid]/cmdline, and asks ps only where /proc shows nothing.
         """
-        found_pids: Set[int] = set()
         if not session_token:
-            return found_pids
+            return set()
+        found = cls._scan_proc_for_sessions({session_token})
+        if not found:
+            found = cls._discover_via_ps(session_token)
+        return found
 
-        session_flag = f"--termux-session-id={session_token}"
-        session_flag_bytes = session_flag.encode("utf-8")
-
-        # Tier 1: Zero-allocation single-pass /proc inspection with os.scandir
-        proc_pids = cls._scan_proc_for_session({session_flag_bytes})
-        if proc_pids:
-            found_pids.update(proc_pids)
-        else:
-            # Resilient fallback for environments/tests mocking glob.glob
-            proc_entries = glob.glob("/proc/[0-9]*/cmdline")
-            for cmdline_file in proc_entries:
-                try:
-                    with open(cmdline_file, "rb") as f:
-                        if session_flag_bytes in f.read(2048):
-                            pid_str = os.path.basename(os.path.dirname(cmdline_file))
-                            if pid_str.isdigit():
-                                found_pids.add(int(pid_str))
-                except (OSError, ValueError, PermissionError):
-                    continue
-
-        # Tier 2: pgrep fallback
-        if not found_pids and shutil.which("pgrep"):
-            try:
-                out = subprocess.run(
-                    ["pgrep", "-f", session_flag],
-                    capture_output=True,
-                    text=True,
-                    timeout=1.0,
-                    check=False
-                )
-                if out.returncode == 0:
-                    for line in out.stdout.strip().split("\n"):
-                        if line.strip().isdigit():
-                            found_pids.add(int(line.strip()))
-            except (subprocess.TimeoutExpired, OSError) as e:
-                logger.debug("pgrep fallback failed for session %s: %s", session_token, e)
-
-        # Tier 3: Wide-output ps fallback (Android 11+ SELinux, avoids terminal truncation)
-        if not found_pids:
-            found_pids.update(cls._discover_via_ps(session_flag))
-
-        return found_pids
-
-    @classmethod
-    def _discover_via_ps(cls, session_flag: str) -> Set[int]:
-        """Parse ps output to find processes matching session flag.
-        Uses wide-output arguments and header-based PID column detection."""
+    @staticmethod
+    def _discover_via_ps(session_token: str) -> Set[int]:
+        """The same match on `ps -o pid,args`, for systems that hide /proc."""
         found_pids: Set[int] = set()
-        if sys.platform == "win32":
+        if sys.platform == "win32" or not shutil.which("ps"):
             return found_pids
-        ps_commands: List[List[str]] = [
-            ["ps", "-efww"],
-            ["ps", "-A", "-ww", "-o", "pid,args"],
-            ["busybox", "ps", "-w"],
-            ["ps", "-ef"],
-            ["ps", "-A", "-o", "pid,args"],
-            ["ps"],
-        ]
         wide_env = {**os.environ, "COLUMNS": "4096"}
-        for ps_cmd in ps_commands:
-            if not shutil.which(ps_cmd[0]):
-                continue
+        for ps_cmd in (["ps", "-A", "-ww", "-o", "pid,args"], ["ps", "-A", "-o", "pid,args"]):
             try:
                 res = subprocess.run(
                     ps_cmd, capture_output=True, text=True, timeout=1.0, check=False, env=wide_env
                 )
-                if res.returncode != 0:
-                    continue
-                lines = res.stdout.splitlines()
-                if len(lines) < 2:
-                    continue
-                pid_col = cls._detect_pid_column(lines[0])
-                for line in lines[1:]:
-                    if session_flag not in line:
-                        continue
-                    parts = line.strip().split()
-                    if pid_col is not None and pid_col < len(parts) and parts[pid_col].isdigit():
-                        found_pids.add(int(parts[pid_col]))
-                    else:
-                        # Resilient fallback when header is absent/unrecognized:
-                        # 1. If column 0 is username/UID string and column 1 is numeric PID (e.g. u0_a123 12345)
-                        if len(parts) > 1 and parts[1].isdigit() and not parts[0].isdigit():
-                            found_pids.add(int(parts[1]))
-                        # 2. If column 0 is purely numeric PID (e.g. 12345 pts/0 ...)
-                        elif len(parts) > 0 and parts[0].isdigit():
-                            found_pids.add(int(parts[0]))
-                if found_pids:
-                    break
             except (subprocess.TimeoutExpired, OSError) as e:
-                logger.debug("ps fallback '%s' failed: %s", ' '.join(ps_cmd), e)
+                logger.debug("ps fallback '%s' failed: %s", " ".join(ps_cmd), e)
                 continue
+            if res.returncode != 0:
+                continue
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) > 1 and parts[0].isdigit() and _is_session_process(parts[1:], session_token):
+                    pid = int(parts[0])
+                    if pid != os.getpid():
+                        found_pids.add(pid)
+            break
         return found_pids
-
-    @staticmethod
-    def _detect_pid_column(header_line: str) -> Optional[int]:
-        """Detect PID column index from ps header line.
-        
-        Returns:
-            int: 0-based column index if 'PID' is explicitly located.
-            None: If the header is absent, malformed, or does not contain a recognizable PID header.
-                  Prevents false-positive assumption where index 0 (often UID string) is mistaken for PID.
-        """
-        parts = header_line.strip().upper().split()
-        for i, part in enumerate(parts):
-            if part == "PID":
-                return i
-            if part in ("USER", "UID") and i + 1 < len(parts) and parts[i + 1] == "PID":
-                return i + 1
-        if parts and parts[0] in ("UID", "USER", "OWNER"):
-            return 1
-        return None
 
     @classmethod
     def reap_session_zombies(cls, session_token: str) -> int:
@@ -422,46 +400,30 @@ class ProcessReaper:
         await asyncio.to_thread(cls.kill_all_tracked)
 
     @staticmethod
-    def _scan_proc_for_session(target_flags: Set[bytes], proc_root: str = "/proc") -> Set[int]:
-        """Zero-allocation single-pass scanner over /proc entries with strict UID & identity boundary.
-        
-        Reads only the first 2KB chunk per process cmdline where --termux-session-id
-        is guaranteed to be placed. Runs at pure C-iterator speed with os.scandir.
-        """
+    def _scan_proc_for_sessions(session_tokens: Set[str]) -> Set[int]:
+        """PIDs of this user's Chromium processes that belong to one of the sessions. Starts no subprocess."""
         found: Set[int] = set()
-        if sys.platform == "win32" or not os.path.exists(proc_root):
-            return found
         current_pid = os.getpid()
         current_uid = os.getuid() if hasattr(os, "getuid") else None
-
-        try:
-            with os.scandir(proc_root) as entries:
-                for entry in entries:
-                    name = entry.name
-                    if not name.isdigit():
-                        continue
-                    pid = int(name)
-                    if pid == current_pid:
-                        continue
-
-                    # Strict UID boundary check (Reject processes owned by different users)
-                    if current_uid is not None:
-                        try:
-                            if os.stat(entry.path).st_uid != current_uid:
-                                continue
-                        except (OSError, PermissionError):
-                            continue
-
-                    try:
-                        cmdline_path = os.path.join(entry.path, "cmdline")
-                        with open(cmdline_path, "rb") as f:
-                            cmd_bytes = f.read(2048)
-                            if any(flag in cmd_bytes for flag in target_flags):
-                                found.add(pid)
-                    except (OSError, PermissionError, ValueError):
-                        continue
-        except (OSError, PermissionError) as scan_err:
-            logger.debug("Failed scanning /proc directory: %s", scan_err)
+        needles = [(SESSION_FLAG_PREFIX + t).encode("utf-8") for t in session_tokens]
+        for cmdline_file in glob.glob("/proc/[0-9]*/cmdline"):
+            process_dir = os.path.dirname(cmdline_file)
+            name = os.path.basename(process_dir)
+            if not name.isdigit() or int(name) == current_pid:
+                continue
+            try:
+                if current_uid is not None and os.stat(process_dir).st_uid != current_uid:
+                    continue
+                with open(cmdline_file, "rb") as f:
+                    # Playwright puts its own long list of switches before ours.
+                    data = f.read(65536)
+            except OSError:
+                continue  # the process ended, or is not ours to read
+            if not any(needle in data for needle in needles):
+                continue
+            argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
+            if any(_is_session_process(argv, t) for t in session_tokens):
+                found.add(int(name))
         return found
 
     @classmethod
@@ -483,40 +445,16 @@ class ProcessReaper:
                     logger.debug("Emergency kill failed for pid %s: %s", pid, kill_err)
 
         # 2. O(1) Short-circuit if no active sessions
-        sessions = tuple(cls._tracked_sessions)
+        sessions = {t for t in cls._tracked_sessions if t}
         if not sessions:
             return
 
-        target_flags = {f"--termux-session-id={t}".encode("ascii", errors="ignore") for t in sessions if t}
-        if not target_flags:
-            return
-
-        # 3. High-performance single-pass /proc scan with zero-allocation os.scandir
-        proc_pids = cls._scan_proc_for_session(target_flags)
-        for target_pid in proc_pids:
+        # 3. Single pass over /proc
+        for target_pid in cls._scan_proc_for_sessions(sessions):
             try:
                 os.kill(target_pid, SIGKILL_SIGNAL)
-            except (ProcessLookupError, PermissionError, OSError) as kill_err:
+            except OSError as kill_err:
                 logger.debug("Session target kill failed for pid %s: %s", target_pid, kill_err)
-
-        # 4. Fallback for test harnesses mocking glob.glob
-        if not proc_pids:
-            try:
-                for cmdline_file in glob.glob("/proc/[0-9]*/cmdline"):
-                    try:
-                        with open(cmdline_file, "rb") as f:
-                            content = f.read(2048)
-                            if any(flag in content for flag in target_flags):
-                                pid_str = os.path.basename(os.path.dirname(cmdline_file))
-                                if pid_str.isdigit() and int(pid_str) != os.getpid():
-                                    try:
-                                        os.kill(int(pid_str), SIGKILL_SIGNAL)
-                                    except (ProcessLookupError, PermissionError, OSError) as kill_err:
-                                        logger.debug("Fallback kill failed for pid %s: %s", pid_str, kill_err)
-                    except (OSError, PermissionError, ValueError):
-                        continue
-            except (OSError, PermissionError) as glob_err:
-                logger.debug("Glob scan of /proc failed: %s", glob_err)
 
     @classmethod
     def _install_hooks_if_needed(cls) -> None:
@@ -560,74 +498,33 @@ class ProcessReaper:
 
 
 def cli_reap_orphans() -> None:
-    """CLI entry point: Scan for and terminate orphaned Chromium processes
-    tagged with amv-playwright session markers.
-    
-    Scans /proc/*/cmdline for any process containing --termux-session-id= flag
-    and terminates them. Intended for manual cleanup of leaked browser processes.
+    """Terminate the Chromium processes left by amv-playwright sessions whose program is gone.
+
+    Sessions of programs that are still running are not touched.
     """
-    session_flag = "--termux-session-id="
-    session_flag_bytes = session_flag.encode("utf-8")
-    found_pids: Set[int] = set()
-    current_pid = os.getpid()
-
-    # Primary: /proc scan
-    proc_entries = glob.glob("/proc/[0-9]*/cmdline")
-    for cmdline_file in proc_entries:
-        try:
-            with open(cmdline_file, "rb") as f:
-                cmd_bytes = f.read()
-                if session_flag_bytes in cmd_bytes:
-                    pid_str = os.path.basename(os.path.dirname(cmdline_file))
-                    if pid_str.isdigit():
-                        pid = int(pid_str)
-                        if pid != current_pid:
-                            found_pids.add(pid)
-        except (OSError, ValueError, PermissionError):
-            continue
-
-    # Secondary: pgrep
-    if not found_pids:
-        pgrep_bin = shutil.which("pgrep")
-        if pgrep_bin:
-            try:
-                out = subprocess.run(
-                    [pgrep_bin, "-f", session_flag],
-                    capture_output=True, text=True, timeout=5, check=False,
-                )
-                if out.returncode == 0:
-                    for line in out.stdout.strip().split("\n"):
-                        stripped = line.strip()
-                        if stripped.isdigit():
-                            pid = int(stripped)
-                            if pid != current_pid:
-                                found_pids.add(pid)
-            except (subprocess.TimeoutExpired, OSError) as e:
-                logger.debug("pgrep in cli_reap_orphans failed: %s", e)
-
-    # Tertiary: ps / busybox ps for Android 11+ SELinux when pgrep is absent
-    if not found_pids:
-        ps_pids = ProcessReaper._discover_via_ps(session_flag)
-        for pid in ps_pids:
-            if pid != current_pid:
-                found_pids.add(pid)
-
-    if not found_pids:
-        print("[*] No orphaned amv-playwright Chromium processes found.")
-        return
-
-    reaped = 0
-    for pid in found_pids:
-        try:
+    found = reaped = 0
+    for token, path in ProcessReaper._dead_sessions():
+        for pid in ProcessReaper.discover_session_pids(token):
+            found += 1
             if _terminate_pid_gracefully(pid):
                 reaped += 1
                 print(f"[+] Terminated orphaned process: PID {pid}")
-        except ProcessLookupError:
-            print(f"[*] Process {pid} already exited.")
-        except PermissionError:
-            print(f"[!] Permission denied for PID {pid}. Run as same user or root.")
+        ProcessReaper._drop_dead_entry(token, path)
 
-    print(f"\n[*] Reap complete: {reaped}/{len(found_pids)} processes terminated.")
+    if not found:
+        print("[*] No orphaned amv-playwright Chromium processes found.")
+        return
+    print(f"\n[*] Reap complete: {reaped}/{found} processes terminated.")
+
+
+def reap_command(argv: Optional[List[str]] = None) -> int:
+    """Console script `amv-playwright-reap`."""
+    return run_command(
+        "amv-playwright-reap",
+        "End the Chromium processes left by amv-playwright sessions whose program is gone.",
+        argv,
+        lambda args: cli_reap_orphans(),
+    )
 
 
 class TermuxWakeLock:

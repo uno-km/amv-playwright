@@ -1,7 +1,10 @@
 # Copyright (c) 2026 Uno Kim / AMEVA Foundation. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0 OR Commercial-License
 import os
+import shutil
 import signal
+import subprocess
+from pathlib import Path
 import pytest
 from amv_playwright.reaper import (
     ProcessReaper,
@@ -9,11 +12,17 @@ from amv_playwright.reaper import (
     SIGKILL_SIGNAL,
     SIGTERM_SIGNAL,
     _terminate_pid_gracefully,
+    _is_session_process,
+    _pid_alive,
+    _read_ledger_owner,
 )
 from amv_playwright.exceptions import ProcessLifecycleError
 
 @pytest.fixture(autouse=True)
-def reset_reaper_state(monkeypatch):
+def reset_reaper_state(monkeypatch, tmp_path):
+    # never the ledger of this machine
+    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(tmp_path / "ledger"))
+    (tmp_path / "ledger").mkdir()
     ProcessReaper._tracked_pids.clear()
     ProcessReaper._tracked_sessions.clear()
     monkeypatch.setattr(ProcessReaper, "_install_hooks_if_needed", lambda: None)
@@ -221,70 +230,131 @@ def test_discover_session_pids_tier1_proc(tmp_path, monkeypatch):
     pids = ProcessReaper.discover_session_pids("alpha_sess_99")
     assert pids == {54321}
 
-def test_discover_session_pids_tier2_pgrep(monkeypatch):
-    monkeypatch.setattr("glob.glob", lambda pattern: [])
-    monkeypatch.setattr("shutil.which", lambda cmd: "/usr/bin/pgrep" if cmd == "pgrep" else None)
+def test_only_a_chromium_with_exactly_this_argument_is_a_session_process():
+    """Replaces the pgrep test: pgrep -f matched any command line containing the text."""
+    flag = "--termux-session-id=abc"
+    match = lambda *argv: _is_session_process(list(argv), "abc")
+    assert match("/data/data/com.termux/files/usr/lib/chromium/chrome", "--headless", flag)
+    assert match("/system/bin/linker64", "/data/data/com.termux/files/usr/lib/chromium/chrome", flag)
+    assert match(f"/usr/lib/chromium/chrome --type=renderer {flag}")  # rewritten command line
+    assert not match("grep", flag)
+    assert not match("grep", "chrome", flag)
+    assert not match("nano", "/tmp/chrome", flag)
+    assert not match("sh", "-c", f"pgrep -f {flag}")
+    assert not match("chrome", flag + "def")
+    assert not match("chrome", "--note=" + flag)
 
-    class FakeOut:
-        returncode = 0
-        stdout = "7771\n7772\n"
-    monkeypatch.setattr("subprocess.run", lambda *a, **kw: FakeOut())
+def test_scan_reads_past_the_switches_of_playwright(tmp_path, monkeypatch):
+    files = []
+    for pid, argv in {
+        "501": [b"/usr/bin/chrome"] + [b"--x=" + b"y" * 4000, b"--termux-session-id=far"],
+        "502": [b"/usr/bin/vim", b"--termux-session-id=far"],
+    }.items():
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+        files.append(str(tmp_path / pid / "cmdline"))
+    monkeypatch.setattr("glob.glob", lambda pattern: files)
+    assert ProcessReaper.discover_session_pids("far") == {501}
 
-    pids = ProcessReaper.discover_session_pids("target_session_token")
-    assert pids == {7771, 7772}
-
-def test_discover_session_pids_tier3_ps_header_detection():
-    header1 = "  PID TTY          TIME CMD"
-    assert ProcessReaper._detect_pid_column(header1) == 0
-
-    header2 = "UID        PID  PPID  C STIME TTY          TIME CMD"
-    assert ProcessReaper._detect_pid_column(header2) == 1
-
-    header3 = "USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"
-    assert ProcessReaper._detect_pid_column(header3) == 1
-
-    header4 = "CUSTOM_HEADER_WITHOUT_EXPLICIT_PID"
-    assert ProcessReaper._detect_pid_column(header4) is None
-
-def test_discover_session_pids_tier3_ps_execution(monkeypatch):
+def test_discover_session_pids_ps_fallback(monkeypatch):
     monkeypatch.setattr("glob.glob", lambda pattern: [])
     monkeypatch.setattr("shutil.which", lambda cmd: "/system/bin/ps" if cmd == "ps" else None)
     monkeypatch.setattr("sys.platform", "linux")
 
     class FakeOut:
         returncode = 0
-        stdout = "HEADER_WITHOUT_PID\nu0_a123 5544 1 0 12:00 ? 00:00:01 chromium --termux-session-id=ps_sess_test\n"
+        stdout = (
+            "  PID ARGS\n"
+            " 5544 /usr/lib/chromium/chrome --termux-session-id=ps_sess_test\n"
+            " 5545 grep --termux-session-id=ps_sess_test\n"
+        )
 
     monkeypatch.setattr("subprocess.run", lambda *a, **kw: FakeOut())
-    pids = ProcessReaper._discover_via_ps("--termux-session-id=ps_sess_test")
-    assert pids == {5544}
+    assert ProcessReaper.discover_session_pids("ps_sess_test") == {5544}
 
-def test_cli_reap_orphans_runs(monkeypatch, tmp_path, capsys):
-    from amv_playwright.reaper import cli_reap_orphans
-
-    fake_proc_dir = tmp_path / "proc" / "9988"
-    fake_proc_dir.mkdir(parents=True)
-    cmdline = fake_proc_dir / "cmdline"
-    cmdline.write_bytes(b"chromium\x00--termux-session-id=orphan_token_1\x00")
-
-    monkeypatch.setattr("glob.glob", lambda pattern: [str(cmdline)])
+def _fake_processes(monkeypatch, tmp_path, sessions):
+    """{pid: token} as fake /proc entries; returns the list that records kill calls."""
+    files = []
+    for pid, token in sessions.items():
+        (tmp_path / "proc" / str(pid)).mkdir(parents=True)
+        cmdline = tmp_path / "proc" / str(pid) / "cmdline"
+        cmdline.write_bytes(b"chromium\x00--termux-session-id=" + token.encode() + b"\x00")
+        files.append(str(cmdline))
+    monkeypatch.setattr("glob.glob", lambda pattern: files)
+    monkeypatch.setattr("os.waitpid", lambda pid, flags: (0, 0), raising=False)
     killed = []
-    
+
     def mock_kill(pid, sig):
-        killed.append((pid, sig))
         if sig == 0:
             raise ProcessLookupError()
+        killed.append((pid, sig))
 
     monkeypatch.setattr("os.kill", mock_kill)
+    return killed
+
+def test_cli_reap_orphans_runs(monkeypatch, tmp_path, capsys):
+    """Only the dead session goes. Before, every process with a session flag was ended, live ones too."""
+    from amv_playwright.reaper import cli_reap_orphans
+
+    killed = _fake_processes(monkeypatch, tmp_path, {9988: "orphan_token_1", 9989: "live_token"})
+    monkeypatch.setattr("amv_playwright.reaper._pid_alive", lambda pid: pid == 4242)
+    (tmp_path / "ledger" / "orphan_token_1.session").write_text("pid=888888\n", encoding="utf-8")
+    (tmp_path / "ledger" / "live_token.session").write_text("pid=4242\n", encoding="utf-8")
 
     cli_reap_orphans()
-    captured = capsys.readouterr()
-    assert "Terminated orphaned process: PID 9988" in captured.out
-    assert (9988, SIGTERM_SIGNAL) in killed
+
+    assert "Terminated orphaned process: PID 9988" in capsys.readouterr().out
+    assert killed == [(9988, SIGTERM_SIGNAL)]
+    assert sorted(os.listdir(tmp_path / "ledger")) == ["live_token.session"]
+
+# what Python 2.0.3 wrote, what Node 2.0.3 wrote, what both write now
+@pytest.mark.parametrize("entry", ["pid=4242\ntime=1.5\n", "4242\n1790000000000\n", "4242\npid=4242\ntime=1.5\n"])
+def test_a_live_session_is_kept_whichever_language_wrote_it(monkeypatch, tmp_path, entry):
+    asked = []
+    monkeypatch.setattr("amv_playwright.reaper._pid_alive", lambda pid: asked.append(pid) or True)
+    monkeypatch.setattr(ProcessReaper, "reap_session_zombies", lambda tok: pytest.fail("live session reaped"))
+    (tmp_path / "ledger" / "s1.session").write_text(entry, encoding="utf-8")
+    assert ProcessReaper.reap_untracked_ledger_orphans() == 0
+    assert asked == [4242]
+    assert (tmp_path / "ledger" / "s1.session").exists()
+
+@pytest.mark.parametrize("entry", ["", "garbage\n", "pid=\n", "time=12\n99\n"])
+def test_an_entry_without_a_readable_pid_is_kept(monkeypatch, tmp_path, entry):
+    monkeypatch.setattr(ProcessReaper, "reap_session_zombies", lambda tok: pytest.fail("reaped"))
+    (tmp_path / "ledger" / "s2.session").write_text(entry, encoding="utf-8")
+    assert ProcessReaper.reap_untracked_ledger_orphans() == 0
+    assert (tmp_path / "ledger" / "s2.session").exists()
+
+def test_a_process_of_another_user_counts_as_alive(monkeypatch):
+    def denied(pid, sig):
+        raise PermissionError()
+    monkeypatch.setattr("os.kill", denied)
+    assert _pid_alive(4242) is True
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_python_and_node_read_each_others_ledger_entries(monkeypatch, tmp_path):
+    reaper_js = str(Path(__file__).resolve().parents[1] / "lib" / "reaper.js")
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    node = lambda code: subprocess.run(
+        ["node", "-e", f"const {{ProcessReaper: r}} = require(process.argv[1]); {code}", reaper_js],
+        env=env, capture_output=True, text=True, timeout=30, check=True,
+    ).stdout
+    ledger = tmp_path / ".tp_ledger"
+    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(ledger))
+    ledger.mkdir()
+
+    node("r._writeLedgerEntry('from_node');")
+    assert _read_ledger_owner(str(ledger / "from_node.session")) > 0
+
+    ProcessReaper._write_ledger_entry("from_python")
+    # this test process runs, so Node must leave its session alone
+    out = node("r.reapSessionZombies = () => { console.log('REAPED'); return 1; };"
+               "r.sessionOwnerAlive('from_python') || console.log('DEAD');")
+    assert "DEAD" not in out
 
 def test_process_reaper_disk_ledger_persistence_and_orphan_recovery(monkeypatch, tmp_path):
-    monkeypatch.setattr(ProcessReaper, "_get_ledger_dir", lambda: str(tmp_path / "ledger"))
-    
+    monkeypatch.setattr("amv_playwright.reaper._pid_alive", lambda pid: False)
+
     # 1. Register session writes ledger entry
     token = "sess_crash_recovery_1"
     ProcessReaper.register_session_token(token)

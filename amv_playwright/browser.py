@@ -15,7 +15,6 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 import uuid
 from typing import List, Optional, Any, Dict, Tuple
 from .platform import (
@@ -431,6 +430,21 @@ def verify_runtime_dependencies() -> None:
                     "Or run 'amv-playwright-install' to set up all dependencies automatically."
                 ) from e
 
+# Session tokens per Playwright instance: leaving one context must not end another one's browsers.
+_instance_sessions: Dict[int, List[str]] = {}
+
+
+def _end_instance_sessions(playwright_instance: Any) -> None:
+    for token in _instance_sessions.pop(id(playwright_instance), []):
+        if token not in ProcessReaper._tracked_sessions:
+            continue  # its browser already disconnected
+        try:
+            ProcessReaper.reap_session_zombies(token)
+        except Exception as reap_err:
+            logger.warning("Session zombie cleanup failed for token '%s': %s", token, reap_err)
+        ProcessReaper.unregister_session_token(token)
+
+
 @asynccontextmanager
 async def async_playwright_termux():
     """Async context manager that pre-configures environment and guarantees non-blocking process cleanup."""
@@ -442,7 +456,7 @@ async def async_playwright_termux():
             yield p
         finally:
             # Offload process cleanup to worker thread to prevent event-loop freezing
-            await ProcessReaper.kill_all_tracked_async()
+            await asyncio.to_thread(_end_instance_sessions, p)
 
 @contextmanager
 def sync_playwright_termux():
@@ -454,51 +468,39 @@ def sync_playwright_termux():
         try:
             yield p
         finally:
-            ProcessReaper.kill_all_tracked()
+            _end_instance_sessions(p)
 
-def _purge_stale_ephemeral_profiles(max_age_seconds: float = 60.0, force_untracked: bool = False) -> int:
-    """Purge orphaned tp_solo_* temporary profiles left behind by previous hard crashes (SIGKILL/OOM).
-    
-    Safe design:
-    1. Always skips directories currently registered in ProcessReaper._tracked_sessions.
-    2. If directory is older than max_age_seconds, purges immediately.
-    3. If directory is newer (< max_age_seconds) but has NO alive Chromium processes running for that
-       session token (verified via ProcessReaper.discover_session_pids(token)), it is an orphaned crash
-       leftover from a recent process and is purged immediately without waiting 60s!
-    
+def _purge_stale_ephemeral_profiles() -> int:
+    """Remove tp_solo_* profiles that earlier versions left behind after a crash.
+
+    A profile is kept while its session is tracked here, its ledger owner runs, or a
+    Chromium of that session runs, however old the folder is.
+
     Returns:
-        int: Number of stale profiles successfully purged.
+        int: Number of profiles removed.
     """
     tmp_root = tempfile.gettempdir()
     if not os.path.isdir(tmp_root):
         return 0
 
     purged_count = 0
-    now = time.time()
     try:
         with os.scandir(tmp_root) as entries:
             for entry in entries:
-                if entry.is_dir() and entry.name.startswith("tp_solo_"):
-                    token = entry.name[len("tp_solo_"):]
-                    if token in ProcessReaper._tracked_sessions:
-                        continue
-                    try:
-                        stat_res = entry.stat()
-                        is_stale_by_age = (now - stat_res.st_mtime >= max_age_seconds)
-                        is_dead_session = False
-                        if not is_stale_by_age or force_untracked:
-                            alive_pids = ProcessReaper.discover_session_pids(token)
-                            if not alive_pids:
-                                is_dead_session = True
-
-                        if is_stale_by_age or is_dead_session:
-                            shutil.rmtree(entry.path, ignore_errors=True)
-                            purged_count += 1
-                            logger.debug("Purged stale ephemeral profile: %s (dead session: %s)", entry.path, is_dead_session)
-                    except Exception as e:
-                        logger.debug("Skipped active or locked ephemeral profile '%s': %s", entry.path, e)
-    except Exception as e:
-        logger.debug("Failed scanning for stale profiles in '%s': %s", tmp_root, e)
+                if not (entry.is_dir() and entry.name.startswith("tp_solo_")):
+                    continue
+                token = entry.name[len("tp_solo_"):]
+                if (
+                    token in ProcessReaper._tracked_sessions
+                    or ProcessReaper.session_owner_alive(token)
+                    or ProcessReaper.discover_session_pids(token)
+                ):
+                    continue
+                shutil.rmtree(entry.path, ignore_errors=True)
+                purged_count += 1
+                logger.debug("Purged stale ephemeral profile: %s", entry.path)
+    except OSError as e:
+        logger.warning("Failed scanning for stale profiles in '%s': %s", tmp_root, e)
 
     return purged_count
 
@@ -523,8 +525,8 @@ async def launch(
         jitless: Disable V8 JIT compiler to adhere to Android 10+ W^X policies.
         ignore_certificate_errors: Disable SSL certificate validation.
             WARNING: Enables MITM attacks. Only use in controlled environments.
-        standalone_mode: Enable exclusive solo fortress mode with clean-room ephemeral profile,
-            anti-throttling flags, and maximum CPU priority. Ephemeral profile is wiped on exit.
+        standalone_mode: Add the flags against background throttling. The profile is the
+            temporary one that Playwright creates for every launch() and removes on close.
         wake_lock: Automatically acquire and manage Termux CPU WakeLock for the session duration.
         stealth: Enable anti-bot and stealth flags.
         single_process: Run browser in single-process mode.
@@ -562,8 +564,8 @@ async def launch(
         try:
             check_preflight_storage()
         except StorageExhaustionError:
-            # If low on disk, aggressively purge ALL untracked ephemeral profiles (max_age_seconds=0.0)
-            purged = _purge_stale_ephemeral_profiles(max_age_seconds=0.0)
+            # If low on disk, remove the profiles of dead sessions and check again
+            purged = _purge_stale_ephemeral_profiles()
             if purged > 0:
                 check_preflight_storage()
             else:
@@ -579,9 +581,8 @@ async def launch(
     # 5. Generate unique compact session token for targeted process tracking
     session_token = uuid.uuid4().hex[:8]
     ProcessReaper.register_session_token(session_token)
+    _instance_sessions.setdefault(id(playwright_instance), []).append(session_token)
 
-    # 5. Standalone Fortress Profile Isolation & WakeLock Handling
-    ephemeral_profile_dir: Optional[str] = None
     user_args = list(kwargs.pop("args", []))
 
     # 5.1 In-Process Direct Socket DNS Bypass-Tunnel Setup
@@ -601,14 +602,6 @@ async def launch(
 
     if standalone_mode:
         _purge_stale_ephemeral_profiles()
-        has_custom_profile = any(a.startswith("--user-data-dir=") for a in user_args)
-        if not has_custom_profile:
-            ephemeral_profile_dir = os.path.join(tempfile.gettempdir(), f"tp_solo_{session_token}")
-            try:
-                os.makedirs(ephemeral_profile_dir, exist_ok=True)
-            except OSError as dir_err:
-                logger.warning("Could not create ephemeral profile directory '%s': %s", ephemeral_profile_dir, dir_err)
-            user_args.append(f"--user-data-dir={ephemeral_profile_dir}")
 
     acquired_wakelock: Optional[TermuxWakeLock] = None
     if wake_lock:
@@ -640,7 +633,7 @@ async def launch(
     try:
         browser = await playwright_instance.chromium.launch(**launch_params)
         
-        # Cleanly reap remaining child/renderer zombies non-blockingly and purge ephemeral profile
+        # Cleanly reap remaining child/renderer zombies non-blockingly
         def _on_disconnect():
             def _dedicated_cleanup_worker():
                 try:
@@ -659,11 +652,6 @@ async def launch(
                             acquired_wakelock.release()
                         except Exception as lock_err:
                             logger.warning("Failed to release TermuxWakeLock during disconnect: %s", lock_err)
-                    if ephemeral_profile_dir and os.path.exists(ephemeral_profile_dir):
-                        try:
-                            shutil.rmtree(ephemeral_profile_dir)
-                        except Exception as rmtree_err:
-                            logger.warning("Failed to delete ephemeral profile directory '%s': %s", ephemeral_profile_dir, rmtree_err)
 
             # Spawn a dedicated OS thread (daemon=False) to guarantee execution even if
             # the asyncio event loop closes immediately upon application exit.
@@ -677,7 +665,7 @@ async def launch(
         browser.on("disconnected", _on_disconnect)
         return browser
     except Exception as launch_err:
-        logger.error("Browser launch failed. Initiating cleanup for session '%s': %s", session_token, launch_err)
+        logger.debug("Browser launch failed. Initiating cleanup for session '%s': %s", session_token, launch_err)
         # Non-blocking async cleanup of orphaned processes if launch fails mid-flight
         try:
             await ProcessReaper.reap_session_zombies_async(session_token)
@@ -694,11 +682,6 @@ async def launch(
                 acquired_wakelock.release()
             except Exception as lock_err:
                 logger.warning("Failed to release TermuxWakeLock during launch failure cleanup: %s", lock_err)
-        if ephemeral_profile_dir and os.path.exists(ephemeral_profile_dir):
-            try:
-                shutil.rmtree(ephemeral_profile_dir)
-            except Exception as rmtree_err:
-                logger.warning("Failed to delete ephemeral profile directory '%s': %s", ephemeral_profile_dir, rmtree_err)
         raise
 
 def launch_sync(
@@ -722,8 +705,8 @@ def launch_sync(
         jitless: Disable V8 JIT compiler to adhere to Android 10+ W^X policies.
         ignore_certificate_errors: Disable SSL certificate validation.
             WARNING: Enables MITM attacks. Only use in controlled environments.
-        standalone_mode: Enable exclusive solo fortress mode with clean-room ephemeral profile,
-            anti-throttling flags, and maximum CPU priority. Ephemeral profile is wiped on exit.
+        standalone_mode: Add the flags against background throttling. The profile is the
+            temporary one that Playwright creates for every launch() and removes on close.
         wake_lock: Automatically acquire and manage Termux CPU WakeLock for the session duration.
         stealth: Enable anti-bot and stealth flags.
         single_process: Run browser in single-process mode.
@@ -759,8 +742,8 @@ def launch_sync(
         try:
             check_preflight_storage()
         except StorageExhaustionError:
-            # If low on disk, aggressively purge ALL untracked ephemeral profiles (max_age_seconds=0.0)
-            purged = _purge_stale_ephemeral_profiles(max_age_seconds=0.0)
+            # If low on disk, remove the profiles of dead sessions and check again
+            purged = _purge_stale_ephemeral_profiles()
             if purged > 0:
                 check_preflight_storage()
             else:
@@ -775,8 +758,8 @@ def launch_sync(
 
     session_token = uuid.uuid4().hex[:8]
     ProcessReaper.register_session_token(session_token)
+    _instance_sessions.setdefault(id(playwright_instance), []).append(session_token)
 
-    ephemeral_profile_dir: Optional[str] = None
     user_args = list(kwargs.pop("args", []))
 
     # In-Process Direct Socket DNS Bypass-Tunnel Setup (Sync)
@@ -796,14 +779,6 @@ def launch_sync(
 
     if standalone_mode:
         _purge_stale_ephemeral_profiles()
-        has_custom_profile = any(a.startswith("--user-data-dir=") for a in user_args)
-        if not has_custom_profile:
-            ephemeral_profile_dir = os.path.join(tempfile.gettempdir(), f"tp_solo_{session_token}")
-            try:
-                os.makedirs(ephemeral_profile_dir, exist_ok=True)
-            except OSError as dir_err:
-                logger.warning("Could not create ephemeral profile directory '%s': %s", ephemeral_profile_dir, dir_err)
-            user_args.append(f"--user-data-dir={ephemeral_profile_dir}")
 
     acquired_wakelock: Optional[TermuxWakeLock] = None
     if wake_lock:
@@ -851,16 +826,11 @@ def launch_sync(
                         acquired_wakelock.release()
                     except Exception as lock_err:
                         logger.warning("Failed to release TermuxWakeLock during disconnect: %s", lock_err)
-                if ephemeral_profile_dir and os.path.exists(ephemeral_profile_dir):
-                    try:
-                        shutil.rmtree(ephemeral_profile_dir)
-                    except Exception as rmtree_err:
-                        logger.warning("Failed to delete ephemeral profile directory '%s': %s", ephemeral_profile_dir, rmtree_err)
 
         browser.on("disconnected", _on_disconnect_sync)
         return browser
     except Exception as launch_err:
-        logger.error("Synchronous browser launch failed. Initiating cleanup for session '%s': %s", session_token, launch_err)
+        logger.debug("Synchronous browser launch failed. Initiating cleanup for session '%s': %s", session_token, launch_err)
         try:
             ProcessReaper.reap_session_zombies(session_token)
         except Exception as reap_err:
@@ -876,11 +846,6 @@ def launch_sync(
                 acquired_wakelock.release()
             except Exception as lock_err:
                 logger.warning("Failed to release TermuxWakeLock during launch failure cleanup: %s", lock_err)
-        if ephemeral_profile_dir and os.path.exists(ephemeral_profile_dir):
-            try:
-                shutil.rmtree(ephemeral_profile_dir)
-            except Exception as rmtree_err:
-                logger.warning("Failed to delete ephemeral profile directory '%s': %s", ephemeral_profile_dir, rmtree_err)
         raise
 
 async def block_heavy_resources(
