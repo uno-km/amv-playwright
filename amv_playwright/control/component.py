@@ -5,18 +5,17 @@ amv_playwright.control.component
 AMEVA Component Protocol v1 — PlaywrightControl
 
 model 관련 모든 명령 → OPERATION_NOT_SUPPORTED
-instance = Browser Context / Worker
+instance start/drain → OPERATION_NOT_SUPPORTED (no browser process of its own)
 기존 installer.check_health() + platform.find_chromium_binary() Adapter
 """
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 
 from ameva_component import (
     ComponentInfo, ComponentStateFile,
-    ControlMode, InstanceRegistry, InstanceState, InstanceStatus,
+    InstanceRegistry, InstanceState,
     OperationNotSupported, now_timestamps, log_stderr, PROTOCOL_COMPONENT,
 )
 from ameva_component.control import ComponentControl
@@ -228,44 +227,36 @@ class PlaywrightControl(ComponentControl):
             "total":           len(instances),
         }
 
-    async def start_instance(self, request: dict) -> dict:
-        headless = request.get("headless", True)
-        instance_id = request.get("instance_id") or f"browser-{int(time.time())}"
-        inst = InstanceStatus(
-            instance_id=instance_id, component_id=self.COMPONENT_ID,
-            model_id="chromium", state=InstanceState.HOT,
-            active_jobs=0, queue_depth=0, max_concurrency=10,
-            backend="chromium", started_at=time.time(), last_heartbeat=time.time(),
-            last_error=None, control_mode=ControlMode.SUBPROCESS,
+    def _no_browser_workers(self, operation: str) -> OperationNotSupported:
+        err = OperationNotSupported(operation, self.COMPONENT_ID)
+        err.public_message += (
+            ": a browser belongs to the program that launches it, and this component starts none "
+            "of its own. Use amv_playwright.launch() in your program."
         )
-        self._inst_reg.register(inst)
-        self._write_state()
-        # Phase 4: Heartbeat 시작 (Browser Worker 시작 트리거)
-        self._heartbeat.start()
-        return {"instance_id": instance_id, "state": InstanceState.HOT.value, "headless": headless}
+        err.args = (err.public_message,)
+        return err
+
+    async def start_instance(self, request: dict) -> dict:
+        raise self._no_browser_workers("start_instance")
 
     async def drain_instance(self, instance_id: str) -> dict:
-        from ameva_component import InstanceNotFound
-        if not self._inst_reg.get(instance_id): raise InstanceNotFound(instance_id)
-        self._inst_reg.update_state(instance_id, InstanceState.DRAINING)
-        return {"instance_id": instance_id, "state": InstanceState.DRAINING.value}
+        raise self._no_browser_workers("drain_instance")
 
+    # stop_instance stays: it removes the records that 2.0.3 and earlier registered without a browser.
     async def stop_instance(self, instance_id: str) -> dict:
         from ameva_component import InstanceNotFound
         if not self._inst_reg.get(instance_id): raise InstanceNotFound(instance_id)
         self._inst_reg.update_state(instance_id, InstanceState.STOPPED)
         self._inst_reg.remove(instance_id)
-        # Phase 4: Heartbeat 중단 (정상 종료 트리거)
-        remaining = self._inst_reg.list_all()
-        if not remaining:
-            self._heartbeat.stop()
-        else:
+        if self._inst_reg.list_all():
             self._write_state()
+        else:
+            self._heartbeat.stop()
         return {"instance_id": instance_id, "state": InstanceState.STOPPED.value}
 
     def _write_state(self, *, ready: bool | None = None, last_error: str | None = None) -> None:
         ts = now_timestamps()
-        _, chromium_ok = self._check_chromium()
+        chromium_ok = self._check_chromium().get("executable") is True
         _ready = chromium_ok if ready is None else ready
         self._state_file.write({
             "protocol": "ameva-component-status/1", "component_id": self.COMPONENT_ID,

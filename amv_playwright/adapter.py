@@ -25,9 +25,8 @@ class PlaywrightOrchestratorAdapter(BaseOrchestratorAdapter):
     Playwright 패키지 특성:
     - 브라우저 자동화 패키지이므로 모델(LLM weights) 개념 없음
     - activate_model / deactivate_model / models → OPERATION_NOT_SUPPORTED
-    - instance = Browser Context / Worker 프로세스
+    - start_instance / drain_instance → OPERATION_NOT_SUPPORTED (자체 브라우저 프로세스 없음)
     - infer() → OPERATION_NOT_SUPPORTED (추론 패키지 아님)
-    - drain_instance → 진행 중인 브라우저 세션 완료 후 신규 접수 중단
     """
 
     COMPONENT_ID = "amv-playwright"
