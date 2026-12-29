@@ -174,3 +174,16 @@ test('a closed or failed browser is no longer tracked', async (t) => {
     await assert.rejects(launch({ chromium: { launch: async () => { throw new Error('no browser'); } } }));
     assert.strictEqual(ProcessReaper._trackedSessions.size, before);
 });
+
+test('a live session of another worker thread is kept, one of an earlier process with our PID is not', (t) => {
+    const dir = path.join(tempDir(t), '.tp_ledger');
+    fs.mkdirSync(dir);
+    const now = Date.now() / 1000;
+    fs.writeFileSync(path.join(dir, 'worker.session'), `${process.pid}\npid=${process.pid}\ntime=${now}\n`);
+    fs.writeFileSync(path.join(dir, 'earlier.session'), `${process.pid}\npid=${process.pid}\ntime=${now - 86400}\n`);
+    const reaped = [];
+    t.mock.method(ProcessReaper, 'reapSessionZombies', (token) => { reaped.push(token); return 1; });
+    ProcessReaper.reapUntrackedLedgerOrphans();
+    assert.deepStrictEqual(reaped, ['earlier']);
+    assert.deepStrictEqual(fs.readdirSync(dir), ['worker.session']);
+});
