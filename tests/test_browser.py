@@ -666,6 +666,7 @@ def test_purge_keeps_an_old_profile_of_a_running_program(tmp_path, monkeypatch):
 
 
 def test_leaving_one_context_keeps_the_browsers_of_another(monkeypatch, tmp_path):
+    pytest.importorskip("playwright.sync_api")
     from unittest.mock import MagicMock
     from amv_playwright.browser import launch_sync, sync_playwright_termux
 

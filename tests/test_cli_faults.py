@@ -214,10 +214,11 @@ def test_instance_start_command_reports_not_supported(capsys):
     assert "OPERATION_NOT_SUPPORTED" in capsys.readouterr().out
 
 
-def test_stopping_one_of_two_old_records_writes_the_state(control):
+def test_stopping_one_of_two_old_records_writes_the_state(control, monkeypatch):
     """Earlier versions registered records; stopping one failed with "too many values to unpack"."""
     from ameva_component import ControlMode, InstanceState, InstanceStatus
 
+    monkeypatch.setenv("PLAYWRIGHT_CHROMIUM_PATH", sys.executable)  # the state names a browser; none is started
     for name in ("a", "b"):
         control._inst_reg.register(InstanceStatus(
             instance_id=name, component_id=control.COMPONENT_ID, model_id="chromium",
