@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to 	ermux-playwright will be documented in this file.
+All notable changes to amv-playwright will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Installation errors are a report without a traceback, `pkg` output is shown, and no advice says to delete all temporary files.
 - A failed or interrupted `crawl` prints one line; `amv-playwright doctor` and the npm `doctor` exit 1 when unhealthy.
 - `instance start` and `instance drain` answer "not supported" instead of failing or recording a browser that does not exist.
+- Node: Ctrl+C and termination signals no longer end a program that has its own handler for them; the browser is ended, the rest is up to the program.
 - Node: `launch()` no longer swallows unhandled rejections or takes over uncaught exceptions of your program.
 - Leaving `async_playwright_termux()` ends only the browsers launched with it, not those of other contexts.
 - Node: an argument value that contains `=` is no longer cut, and closed browsers are no longer tracked.
