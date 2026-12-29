@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
