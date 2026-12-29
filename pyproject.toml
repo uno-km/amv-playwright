@@ -9,7 +9,7 @@ description = "Production-grade Playwright & Chromium browser automation and ste
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
-authors = [{ name = "uno-km (AMEVA Foundation)", email = "hosequelbo@gmail.com" }]
+authors = [{ name = "uno-km (AMEVA Foundation)", email = "amv.foundation.kr@gmail.com" }]
 keywords = ["playwright", "termux", "android", "chromium", "automation", "web-scraping"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",

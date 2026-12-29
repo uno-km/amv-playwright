@@ -18,7 +18,7 @@ setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     author="uno-km (AMEVA Foundation)",
-    author_email="hosequelbo@gmail.com",
+    author_email="amv.foundation.kr@gmail.com",
     url="https://github.com/uno-km/amv-playwright",
     project_urls={
         "Documentation": "https://ameva.pro/lib/playwright/",
