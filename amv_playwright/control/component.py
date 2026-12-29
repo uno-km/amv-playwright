@@ -242,7 +242,7 @@ class PlaywrightControl(ComponentControl):
     async def drain_instance(self, instance_id: str) -> dict:
         raise self._no_browser_workers("drain_instance")
 
-    # stop_instance stays: it removes the records that 2.0.3 and earlier registered without a browser.
+    # stop_instance stays: it removes the records that earlier versions registered without a browser.
     async def stop_instance(self, instance_id: str) -> dict:
         from ameva_component import InstanceNotFound
         if not self._inst_reg.get(instance_id): raise InstanceNotFound(instance_id)

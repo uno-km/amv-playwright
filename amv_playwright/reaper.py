@@ -207,7 +207,7 @@ class ProcessReaper:
             os.makedirs(ledger_dir, exist_ok=True)
             entry_path = os.path.join(ledger_dir, f"{session_token}.session")
             with open(entry_path, "w", encoding="utf-8") as f:
-                # Bare first line for the Node reader, "pid=" line for the Python one (also in 2.0.3).
+                # Bare first line for the Node reader, "pid=" line for the Python one (also in earlier releases).
                 f.write(f"{os.getpid()}\npid={os.getpid()}\ntime={time.time()}\n")
         except OSError as e:
             logger.warning("Failed writing ledger entry for session '%s': %s", session_token, e)

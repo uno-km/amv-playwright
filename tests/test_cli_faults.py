@@ -215,7 +215,7 @@ def test_instance_start_command_reports_not_supported(capsys):
 
 
 def test_stopping_one_of_two_old_records_writes_the_state(control):
-    """2.0.3 and earlier registered records; stopping one failed with "too many values to unpack"."""
+    """Earlier versions registered records; stopping one failed with "too many values to unpack"."""
     from ameva_component import ControlMode, InstanceState, InstanceStatus
 
     for name in ("a", "b"):

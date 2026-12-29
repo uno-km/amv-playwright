@@ -307,7 +307,7 @@ def test_cli_reap_orphans_runs(monkeypatch, tmp_path, capsys):
     assert killed == [(9988, SIGTERM_SIGNAL)]
     assert sorted(os.listdir(tmp_path / "ledger")) == ["live_token.session"]
 
-# what Python 2.0.3 wrote, what Node 2.0.3 wrote, what both write now
+# what Python wrote before, what Node wrote before, what both write now
 @pytest.mark.parametrize("entry", ["pid=4242\ntime=1.5\n", "4242\n1790000000000\n", "4242\npid=4242\ntime=1.5\n"])
 def test_a_live_session_is_kept_whichever_language_wrote_it(monkeypatch, tmp_path, entry):
     asked = []
