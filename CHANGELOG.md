@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - No program file in the wheel has Windows line endings any more (`amv_playwright/__main__.py` in 2.0.2).
 - `__version__` and every other version string now state the version of the package (Python `2.0.0`, Node.js `1.81.0` before). A test compares them.
 - Links point to ameva.pro, and the control command names `amv-component-sdk`.
+- pip now installs `amv-playwright-install`, `-patch`, `-doctor` and `-reap`; they were listed only in `setup.py` and never installed.
+- `amv-playwright` runs `crawl`, `install`, `doctor`, `patch` and `reap` itself; before, it had no `crawl` and `install`/`doctor` only named another command.
+- `crawl -s` no longer fails on an element that is not an input.
+- Node: `import { launch } from 'amv-playwright'` works, `launch({ ... })` uses its options instead of ignoring them, and the `amv-playwright-install`/`-reap` names run their own command instead of `doctor`.
+- README: rewritten to what the code does; unverified benchmark and test-count claims removed.
 
 ---
 

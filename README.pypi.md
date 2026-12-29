@@ -5,85 +5,94 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/platform-Android%20Termux%20(aarch64%20%7C%20x86__64)-green.svg)](https://termux.dev/)
 
-> **Production-grade Playwright & Chromium browser automation and stealth runtime optimizer for Android Termux.**  
-> *Dual-Engine Python & Node.js · Non-Root Bionic Execution · Kernel ProcessReaper · Direct Socket VPN Bypass-Tunnel*
+> Runs Playwright with the Termux Chromium on Android, without PRoot or root, from Python and Node.js.
 
----
+## ⚡ Quick start
 
-## ⚡ Quickstart
+### Python
 
-### 🐍 Python Installation & Setup (PyPI)
 ```bash
-# In Android Termux:
-pkg update && pkg install -y python chromium nodejs
+pkg install python python-greenlet
 pip install amv-playwright
-amv-playwright-install
+amv-playwright-install        # pkg: chromium, nodejs and tools; the Playwright wheel; a platform patch
+amv-playwright-doctor
+amv-playwright crawl https://example.com
 ```
 
-### ☕ Node.js / JavaScript Installation (npm)
-```bash
-npm install -g amv-playwright
-npx amv-playwright install
+The last command prints the HTTP status and the page title:
+
+```
+[+] Navigation completed. HTTP Status: 200
+[+] Page Title: Example Domain
 ```
 
----
+In a virtual environment, create it with `python -m venv --system-site-packages` so that the `python-greenlet` package of Termux is visible.
 
-## 🌐 What's New in v1.81.0: Direct Socket DNS Bypass-Tunnel
+`amv-playwright-install` patches `coreBundle.js` of the installed Playwright so that it accepts Android; `launch()` applies the patch again after Playwright is upgraded.
 
-On Android 14~16 devices running active VPN connections (Tailscale, WireGuard, AdGuard), system DNS lookups via Android `dnsproxyd` can hang or deadlock on internal gateway IPs (`100.100.100.100`).
+## Python
 
-`amv-playwright` v1.81.0 introduces an **RFC 1035 Direct Socket UDP Resolver** paired with an **In-Process Loopback HTTP CONNECT Proxy** (`127.0.0.1:<dynamic_port>`) that queries public DNS (default `8.8.8.8` or `1.1.1.1`) directly, completely bypassing the OS virtual network interface and eliminating VPN timeouts.
-
-### 🐍 Python SDK Example (`BrowserBuilder`)
 ```python
 import asyncio
-from amv_playwright import BrowserBuilder
+from amv_playwright import async_playwright_termux, launch, block_heavy_resources
 
 async def main():
-    # Launch Chromium with Direct Socket Bypass-Tunnel
-    browser = await (BrowserBuilder()
-        .headless(True)
-        .bypass_tunnel(True, dns="8.8.8.8")
-        .launch())
-
-    page = await browser.new_page()
-    await page.goto("https://www.naver.com", timeout=30000)
-    print("Page Title:", await page.title())
-    await browser.close()
+    async with async_playwright_termux() as p:
+        browser = await launch(p, headless=True)
+        page = await browser.new_page()
+        await block_heavy_resources(page)          # optional: skip images, media and fonts
+        await page.goto("https://example.com", timeout=60000, wait_until="domcontentloaded")
+        print(await page.title())
+        await browser.close()
 
 asyncio.run(main())
 ```
 
-### ☕ Node.js SDK Example (`BrowserBuilder`)
-```javascript
-const { BrowserBuilder } = require('amv-playwright');
+`launch(p, ...)` takes `low_memory_mode`, `jitless`, `ignore_certificate_errors`, `standalone_mode`, `wake_lock`, `stealth`, `single_process`, `bypass_tunnel`, `dns_server`, and passes other arguments (`headless`, `args`, ...) to Playwright. `launch_sync()` with `sync_playwright_termux()` is the synchronous form.
 
-async function main() {
-    const browser = await new BrowserBuilder()
-        .headless(true)
-        .bypassTunnel(true, '8.8.8.8')
-        .launch();
+## Launch options
 
-    const page = await browser.newPage();
-    await page.goto('https://www.naver.com', { timeout: 30000 });
-    console.log('Page Title:', await page.title());
-    await browser.close();
-}
+| Option (Python) | Effect |
+| :--- | :--- |
+| `jitless` | Runs V8 without JIT. On by default on Android 10+, where the JIT of Termux Chromium is normally blocked. |
+| `single_process` | All tabs in one process. On by default on Android 14+, which limits the number of child processes. |
+| `low_memory_mode` | 128 MB V8 heap and one renderer. |
+| `standalone_mode` | Temporary profile, removed on close, and flags against background throttling. |
+| `wake_lock` | Holds the Termux wake lock while the browser runs (`pkg install termux-api` and the Termux:API app). |
+| `stealth` | Adds flags that hide the automation indicator. |
+| `bypass_tunnel`, `dns_server` | Resolves names by direct UDP queries to `dns_server` through a local proxy, for when a VPN breaks DNS. |
 
-main().catch(console.error);
+Chromium is started with `--no-sandbox`, which Termux requires: open only pages you accept that risk for.
+
+```python
+import asyncio
+from amv_playwright import async_playwright_termux, BrowserBuilder, setup_stealth_context
+
+async def main():
+    async with async_playwright_termux() as p:
+        browser = await BrowserBuilder().headless(True).bypass_tunnel(True, dns="1.1.1.1").launch(p)
+        context = await setup_stealth_context(browser, locale="en-US", enable_canvas_noise=True)
+        page = await context.new_page()
+        await page.goto("https://example.com")
+        print(await page.title())
+        await browser.close()
+
+asyncio.run(main())
 ```
 
-### 🖥️ CLI Quick Crawl
-```bash
-# Fast automated crawl with VPN bypass tunnel
-amv-playwright crawl https://www.naver.com --bypass-tunnel
+`setup_stealth_context` changes browser properties that sites use for fingerprinting. Whether a given site still detects automation was not tested; respect the terms of the sites you visit. The package also has `HumanMouse`, `HumanKeyboard`, `TurnstileEvaluator` (clicks a Cloudflare Turnstile box; it does not check the outcome) and `CellularIpRotator` (toggles airplane mode, which needs ADB or elevated permission).
 
-# Verify environment & dependencies
-amv-playwright doctor
+## Command line
 
-# Clean up orphaned browser processes
-amv-playwright reap
-```
+| Command | Options [default] |
+| :--- | :--- |
+| `doctor` | - |
+| `install` | - |
+| `patch` | - |
+| `reap` | - |
+| `crawl` | `url`, `-s`, `--selector`, `--bypass-tunnel`, `--tunnel-bypass`, `--dns`, `--dns-server` [8.8.8.8], `--timeout` [30000] |
+
+`amv-playwright-install`, `amv-playwright-doctor`, `amv-playwright-patch` and `amv-playwright-reap` do the same as the subcommands. With `amv-component-sdk`, `amv-playwright component` and `amv-playwright instance` are available. The npm command has `crawl`, `install`, `doctor`, `reap` and `help`.
 
 ---
 

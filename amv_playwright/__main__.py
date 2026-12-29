@@ -38,7 +38,8 @@ def cli_crawl(url: str, selector: str = None, bypass_tunnel: bool = False, dns_s
                 if selector:
                     el = await page.wait_for_selector(selector, timeout=min(timeout, 10000))
                     if el:
-                        val = await el.input_value() if hasattr(el, "input_value") else None
+                        tag = await el.evaluate("e => e.tagName")  # input_value() raises on other elements
+                        val = await el.input_value() if tag in ("INPUT", "TEXTAREA", "SELECT") else None
                         txt = await el.text_content()
                         content = val or txt or ""
                         print(f"[+] Extracted ({selector}):\n{content}")

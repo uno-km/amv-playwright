@@ -515,6 +515,11 @@ run_doctor_health_check = doctor
 run_doctor = doctor
 check_health = doctor
 
+
+def doctor_command() -> int:
+    """Console script: exit status 0 when healthy, 1 otherwise."""
+    return 0 if doctor() else 1
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("doctor", "--doctor", "-d"):
         healthy = doctor()

@@ -18,42 +18,28 @@ import sys
 
 
 def main(argv=None):
+    """`amv-playwright`: component/instance go to the AMEVA protocol, everything else to the main CLI."""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv or argv[0] not in ("component", "model", "instance"):
+        from amv_playwright.__main__ import main as cli_main
+        sys.exit(cli_main(argv))
+
     parser = argparse.ArgumentParser(
         prog="amv-playwright",
-        description="Termux Playwright — [AMEVA Protocol v1] component/instance CLI"
+        description="amv-playwright [AMEVA Protocol v1] component/instance CLI"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # ── AMEVA Component Protocol v1 ─────────────────────────────────────────
     try:
         from ameva_component.cli_support import build_protocol_subcommands, dispatch_protocol
-        build_protocol_subcommands(subparsers)
-        _protocol_available = True
     except ImportError:
-        _protocol_available = False
-    # ────────────────────────────────────────────────────────────────────────
-
-    # 기존 별도 엔드포인트 안내 명령
-    subparsers.add_parser("install", help="Install Playwright + Chromium (use amv-playwright-install)")
-    subparsers.add_parser("doctor",  help="Run diagnostics (use amv-playwright-doctor)")
-
-    args = parser.parse_args(argv)
-
-    if args.command in ("install",):
-        print("[INFO] Run 'amv-playwright-install' directly.", file=sys.stderr)
-        sys.exit(0)
-    elif args.command == "doctor":
-        print("[INFO] Run 'amv-playwright-doctor' directly.", file=sys.stderr)
-        sys.exit(0)
-    elif args.command in ("component", "model", "instance") and _protocol_available:
-        from ameva_component.cli_support import dispatch_protocol
-        from amv_playwright.control import PlaywrightControl
-        dispatch_protocol(args, PlaywrightControl())
-    elif args.command in ("component", "model", "instance"):
         print("[ERROR] amv-component-sdk not installed.", file=sys.stderr)
         sys.exit(1)
-    else:
-        parser.print_help()
+    build_protocol_subcommands(subparsers)
+    args = parser.parse_args(argv)
+    from amv_playwright.control import PlaywrightControl
+    dispatch_protocol(args, PlaywrightControl())
 
 
 if __name__ == "__main__":

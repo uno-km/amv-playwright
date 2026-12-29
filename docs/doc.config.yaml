@@ -2,7 +2,7 @@
 name: "AMV-Playwright"
 package_name_pypi: "amv-playwright"
 package_name_npm: "amv-playwright"
-version: "v1.81.0"
+version: "v2.0.3"
 release_name: "Active Stable"
 license: "Apache-2.0"
 platform: "Android ARM64 / Termux Bionic"
@@ -11,8 +11,7 @@ github_repo_url: "https://github.com/uno-km/amv-playwright"
 tagline_en: "Non-Root Chromium Browser Automation & CDP Engine for Android Termux"
 tagline_ko: "안드로이드 Termux 환경을 위한 비루팅 크로미움 브라우저 자동화 및 CDP 컨트롤러"
 
-quick_install_cmd: "pip install amv-playwright\n# or: npm install amv-playwright"
-
+quick_install_cmd: "pip install amv-playwright\namv-playwright-install\n"
 why_challenge_en: "Official browser automation drivers fail on Android Termux due to missing X11/Wayland servers, glibc vs bionic ABI incompatibility, and sandboxing constraints."
 why_challenge_ko: "공식 브라우저 자동화 도구들은 glibc/bionic ABI 불일치와 X11 디스플레이 서버 부재로 인해 안드로이드 모바일 환경에서 구동되지 않습니다."
 
@@ -44,25 +43,5 @@ matrix_table:
     operations: "Python asyncio, Node.js async/await, Termux CLI"
     status: "Production"
 
-code_example_py: |
-  from amv_playwright import chromium
-
-  async def main():
-      browser = await chromium.launch(headless=True)
-      page = await browser.new_page()
-      await page.goto("https://ameva.pro/")
-      title = await page.title()
-      print(f"Page Title: {title}")
-      await browser.close()
-
-  import asyncio
-  asyncio.run(main())
-
-code_example_js: |
-  import { chromium } from "amv-playwright";
-
-  const browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
-  await page.goto("https://ameva.pro/");
-  console.log("Title:", await page.title());
-  await browser.close();
+code_example_py: "import asyncio\nfrom amv_playwright import async_playwright_termux, launch, block_heavy_resources\n\nasync def main():\n    async with async_playwright_termux() as p:\n        browser = await launch(p, headless=True)\n        page = await browser.new_page()\n        await block_heavy_resources(page)          # optional: skip images, media and fonts\n        await page.goto(\"https://example.com\", timeout=60000, wait_until=\"domcontentloaded\")\n        print(await page.title())\n        await browser.close()\n\nasyncio.run(main())\n"
+code_example_js: "const { launch, blockHeavyResources } = require('amv-playwright');   // `import { launch } from 'amv-playwright'` also works\n\nasync function main() {\n  const browser = await launch({ headless: true });\n  try {\n    const page = await browser.newPage();\n    await blockHeavyResources(page);\n    await page.goto('https://example.com', { timeout: 60000, waitUntil: 'domcontentloaded' });\n    console.log(await page.title());\n  } finally {\n    await browser.close();\n  }\n}\n\nmain();\n"

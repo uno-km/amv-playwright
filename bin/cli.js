@@ -187,7 +187,9 @@ async function runCrawl(crawlArgs) {
 }
 
 const args = process.argv.slice(2);
-const command = args[0] || 'doctor';
+// `amv-playwright-install`, `-doctor` and `-reap` are this file under another name
+const invoked = path.basename(process.argv[1] || '').replace(/\.(c?js|cmd)$/, '').replace('amv-playwright-', '');
+const command = args[0] || (['install', 'doctor', 'reap'].includes(invoked) ? invoked : 'doctor');
 
 switch (command) {
     case 'crawl':

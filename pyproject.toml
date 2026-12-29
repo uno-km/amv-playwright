@@ -36,6 +36,10 @@ Repository = "https://github.com/uno-km/amv-playwright"
 
 [project.scripts]
 amv-playwright = "amv_playwright.cli_protocol:main"
+amv-playwright-install = "amv_playwright.installer:run_installation_pipeline"
+amv-playwright-patch = "amv_playwright.patcher:cli_patch_core_bundle"
+amv-playwright-doctor = "amv_playwright.installer:doctor_command"
+amv-playwright-reap = "amv_playwright.reaper:cli_reap_orphans"
 
 [project.entry-points."ameva.components"]
 amv-playwright = "amv_playwright.adapter:create_adapter"
