@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           pip install pytest pytest-asyncio pyee typing-extensions greenlet playwright
-          pip install "git+https://github.com/uno-km/ameva-component-sdk.git" || true
+          pip install "git+https://github.com/uno-km/amv-component-sdk.git" || true
           pip install --no-deps -e .
 
       - name: Inspect Upstream PyPI Release Metadata

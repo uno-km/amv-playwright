@@ -50,7 +50,7 @@ def main(argv=None):
         from amv_playwright.control import PlaywrightControl
         dispatch_protocol(args, PlaywrightControl())
     elif args.command in ("component", "model", "instance"):
-        print("[ERROR] ameva-component-sdk not installed.", file=sys.stderr)
+        print("[ERROR] amv-component-sdk not installed.", file=sys.stderr)
         sys.exit(1)
     else:
         parser.print_help()

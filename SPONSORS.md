@@ -10,7 +10,7 @@ The **AMEVA Open-Source Foundation (AOSF)** accepts community and corporate cont
 
 - **💖 Open Collective**: [https://opencollective.com/ameva-fund](https://opencollective.com/ameva-fund)
 - **🐙 GitHub Sponsors**: [https://github.com/sponsors/uno-km](https://github.com/sponsors/uno-km)
-- **🏛️ Foundation Sponsorship Portal**: [https://uno-km.vercel.app/docs/foundation/sponsorship.html](https://uno-km.vercel.app/docs/foundation/sponsorship.html)
+- **🏛️ Foundation Sponsorship Portal**: [https://ameva.pro/docs/foundation/sponsorship.html](https://ameva.pro/docs/foundation/sponsorship.html)
 
 ---
 

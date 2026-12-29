@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## v2.0.3 (2026-12-29) — Exact version strings and current package names
+
+### Fixed
+- No program file in the wheel has Windows line endings any more (`amv_playwright/__main__.py` in 2.0.2).
+- `__version__` and every other version string now state the version of the package (Python `2.0.0`, Node.js `1.81.0` before). A test compares them.
+- Links point to ameva.pro, and the control command names `amv-component-sdk`.
+
+---
+
 ## v2.0.0 (2026-11-04) — Python import name follows the amv-playwright package name
 
 ### Changed

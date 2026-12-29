@@ -1,0 +1,4 @@
+# Packages are built on Windows too: a shell script with CRLF does not run on Android.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf

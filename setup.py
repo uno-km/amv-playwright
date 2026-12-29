@@ -13,7 +13,7 @@ if os.path.exists("README.md"):
 
 setup(
     name="amv-playwright",
-    version="2.0.2",
+    version="2.0.3",
     description="Production-grade Playwright & Chromium browser automation and stealth runtime optimizer for Android Termux (Dual-Engine Python & Node.js)",
     long_description=long_description,
     long_description_content_type="text/markdown",

@@ -116,7 +116,7 @@ Commands:
 
 Examples:
   npx amv-playwright crawl https://example.com --bypass-tunnel
-  npx amv-playwright crawl https://uno-km.vercel.app/lib/diffusion/create --bypass-tunnel -s "#promptInput"
+  npx amv-playwright crawl https://ameva.pro/lib/diffusion/create --bypass-tunnel -s "#promptInput"
   npx amv-playwright doctor
   npx amv-playwright reap
 `);
