@@ -227,3 +227,30 @@ def test_stopping_one_of_two_old_records_writes_the_state(control):
         ))
     assert asyncio.run(control.stop_instance("a"))["state"] == InstanceState.STOPPED.value
     assert control.written and "ready" in control.written[-1]
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_ctrl_c_is_not_hidden_by_the_error_of_the_dead_browser(monkeypatch, capsys, name):
+    module, script, action = SCRIPTS[name]
+
+    def interrupted(*args, **kwargs):
+        try:
+            raise KeyboardInterrupt()
+        finally:
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    monkeypatch.setattr(module, action, interrupted)
+    assert getattr(module, script)([]) == 130
+    assert "closed" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_other_errors_are_not_taken_for_an_interruption(monkeypatch, name):
+    module, script, action = SCRIPTS[name]
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("something else")
+
+    monkeypatch.setattr(module, action, broken)
+    with pytest.raises(RuntimeError, match="something else"):
+        getattr(module, script)([])

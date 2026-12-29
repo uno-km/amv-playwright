@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed or interrupted `crawl` prints one line; `amv-playwright doctor` and the npm `doctor` exit 1 when unhealthy.
 - `instance start` and `instance drain` answer "not supported" instead of failing or recording a browser that does not exist.
 - Node: Ctrl+C and termination signals no longer end a program that has its own handler for them; the browser is ended, the rest is up to the program.
+- Python commands: Ctrl+C ends with "Interrupted." and exit code 130 also while a browser runs; the error of the browser that had just been ended was shown instead.
 - Node: `launch()` no longer swallows unhandled rejections or takes over uncaught exceptions of your program.
 - Leaving `async_playwright_termux()` ends only the browsers launched with it, not those of other contexts.
 - Node: an argument value that contains `=` is no longer cut, and closed browsers are no longer tracked.

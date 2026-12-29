@@ -12,6 +12,15 @@ from .exceptions import TermuxPlaywrightError
 INTERRUPTED_EXIT_STATUS = 130
 
 
+def _follows_interrupt(err: Optional[BaseException]) -> bool:
+    """Ctrl+C also ends the browser, and closing it then fails: that error hides the KeyboardInterrupt."""
+    while err is not None:
+        if isinstance(err, KeyboardInterrupt):
+            return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
 def run_action(action: Callable[[], Optional[int]]) -> int:
     """Run an action: 0 (or its own status) on success, 1 on an expected error, 130 on Ctrl+C."""
     try:
@@ -19,7 +28,12 @@ def run_action(action: Callable[[], Optional[int]]) -> int:
     except KeyboardInterrupt:
         print("[-] Interrupted.", file=sys.stderr)
         return INTERRUPTED_EXIT_STATUS
-    except (TermuxPlaywrightError, OSError, subprocess.SubprocessError) as err:
+    except Exception as err:
+        if _follows_interrupt(err):
+            print("[-] Interrupted.", file=sys.stderr)
+            return INTERRUPTED_EXIT_STATUS
+        if not isinstance(err, (TermuxPlaywrightError, OSError, subprocess.SubprocessError)):
+            raise
         print(err, file=sys.stderr)
         return 1
     return status or 0

@@ -17,6 +17,14 @@ from amv_playwright.platform import (
 )
 from amv_playwright.exceptions import UnsupportedPlatformError, BinaryNotFoundError, StorageExhaustionError
 
+@pytest.fixture
+def no_phone(monkeypatch):
+    """The tests also run on a real phone: hide its getprop and what is installed in its Termux."""
+    exists = os.path.exists
+    monkeypatch.setattr("os.path.exists", lambda p: False if str(p).endswith("/bin/getprop") else exists(p))
+    monkeypatch.setattr("amv_playwright.platform._get_candidate_prefix_paths", lambda: [])
+
+
 def test_is_termux_with_prefix(monkeypatch):
     monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
     assert is_termux() is True
@@ -133,7 +141,7 @@ def test_find_node_binary_success(monkeypatch, tmp_path):
     monkeypatch.setattr("amv_playwright.platform.get_termux_prefix", lambda: None)
     assert find_node_binary() == os.path.realpath(str(fake_node))
 
-def test_find_node_binary_not_found(monkeypatch):
+def test_find_node_binary_not_found(monkeypatch, no_phone):
     monkeypatch.delenv("PLAYWRIGHT_NODEJS_PATH", raising=False)
     monkeypatch.setattr("amv_playwright.platform.is_termux", lambda: False)
     monkeypatch.setattr("shutil.which", lambda _: None)
@@ -185,7 +193,7 @@ def test_get_android_sdk_version_termux_success(monkeypatch):
     monkeypatch.setattr("subprocess.run", lambda *a, **kw: FakeProc())
     assert get_android_sdk_version() == 31
 
-def test_get_android_sdk_version_termux_fallback_on_failure(monkeypatch):
+def test_get_android_sdk_version_termux_fallback_on_failure(monkeypatch, no_phone):
     monkeypatch.setattr("amv_playwright.platform.is_termux", lambda: True)
     monkeypatch.setattr("shutil.which", lambda _: None)
     monkeypatch.setattr("os.path.isfile", lambda _: False)
@@ -194,12 +202,12 @@ def test_get_android_sdk_version_termux_fallback_on_failure(monkeypatch):
     # Must return safe default SDK 29 to protect against SELinux W^X violation
     assert get_android_sdk_version() == ANDROID_10_SDK_VERSION
 
-def test_get_android_sdk_version_tier1_sys_api_level(monkeypatch):
+def test_get_android_sdk_version_tier1_sys_api_level(monkeypatch, no_phone):
     monkeypatch.setattr("amv_playwright.platform.is_termux", lambda: True)
     monkeypatch.setattr(sys, "getandroidapilevel", lambda: 26, raising=False)
     assert get_android_sdk_version() == 26
 
-def test_get_android_sdk_version_tier3_build_prop(monkeypatch, tmp_path):
+def test_get_android_sdk_version_tier3_build_prop(monkeypatch, tmp_path, no_phone):
     monkeypatch.setattr("amv_playwright.platform.is_termux", lambda: True)
     monkeypatch.setattr("shutil.which", lambda _: None)
     if hasattr(sys, "getandroidapilevel"):
@@ -220,7 +228,7 @@ def test_get_android_sdk_version_tier3_build_prop(monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.open", fake_open)
     assert get_android_sdk_version() == 26
 
-def test_find_chromium_binary_windows_desktop_fallback(monkeypatch, tmp_path):
+def test_find_chromium_binary_windows_desktop_fallback(monkeypatch, tmp_path, no_phone):
     monkeypatch.setattr("amv_playwright.platform.is_termux", lambda: False)
     monkeypatch.delenv("PLAYWRIGHT_CHROMIUM_PATH", raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
