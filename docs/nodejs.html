@@ -113,7 +113,7 @@
                 <h3 data-i18n="nodejs.actionsTitle">2. Hardened Runtime Protections (Audit Actions Applied)</h3>
                 
                 <h4>🛡️ <span data-i18n="nodejs.action1Title">Synchronous Signal & Exit Reaper</span></h4>
-                <p data-i18n="nodejs.action1Desc">In Node.js, process.on("exit") permanently shuts down the event loop—async calls are ignored. ProcessReaper uses pure synchronous C-level process.kill and fs.unlinkSync to guarantee zero zombie leaks.</p>
+                <p data-i18n="nodejs.action1Desc">In Node.js, process.on("exit") permanently shuts down the event loop—async calls are ignored. ProcessReaper uses pure synchronous C-level process.kill and fs.unlinkSync so that no zombie processes stay.</p>
 
                 <h4>🛡️ <span data-i18n="nodejs.action2Title">Uncaught Crash Handlers (uncaughtException & unhandledRejection)</span></h4>
                 <p data-i18n="nodejs.action2Desc">Unhandled Promise rejections and uncaught exceptions automatically trigger synchronous ProcessReaper.killAllTracked() before process termination.</p>

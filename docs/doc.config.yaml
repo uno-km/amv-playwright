@@ -26,7 +26,7 @@ features:
   - title_en: "Non-Root Mobile Execution"
     title_ko: "루팅 없는 순정 단말기 실행"
     desc_en: "Fully operational inside standard Termux without root privileges or custom ROMs."
-    desc_ko: "단말기 루팅이나 커스텀 롬 플래싱 없이 일반 Termux 앱 환경에서 완벽히 구동됩니다."
+    desc_ko: "단말기 루팅이나 커스텀 롬 플래싱 없이 일반 Termux 앱 환경에서 구동됩니다."
   - title_en: "Full Python & JavaScript APIs"
     title_ko: "완전한 Python 및 JavaScript API"
     desc_en: "Offers familiar Playwright-compatible async page navigation, selectors, and evaluation."
