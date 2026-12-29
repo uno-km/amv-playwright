@@ -483,23 +483,14 @@ def doctor() -> bool:
         print(f"[*] 6. JS Bypass Patch    : [FAIL] Package missing")
         all_healthy = False
 
-    # 7. Power Management (termux-wake-lock)
+    # 7. Power Management. Only looked up, not tried: there is one wake lock for the whole Termux app,
+    # and switching it on and off again would end a lock that the user holds.
     if tmx:
         wake_lock_bin = shutil.which("termux-wake-lock")
         if wake_lock_bin:
-            try:
-                res = subprocess.run([wake_lock_bin], capture_output=True, timeout=2, check=False)
-                if res.returncode == 0:
-                    print(f"[*] 7. Power Management   : [OK] {wake_lock_bin} (Service responsive)")
-                    unlock_bin = shutil.which("termux-wake-unlock")
-                    if unlock_bin:
-                        subprocess.run([unlock_bin], capture_output=True, timeout=2, check=False)
-                else:
-                    print(f"[*] 7. Power Management   : [!] termux-wake-lock exited with code {res.returncode}")
-            except subprocess.TimeoutExpired:
-                print(f"[*] 7. Power Management   : [!] termux-wake-lock timed out. Termux:API APK may be missing.")
+            print(f"[*] 7. Power Management   : [OK] {wake_lock_bin}")
         else:
-            print(f"[*] 7. Power Management   : [!] 'termux-wake-lock' missing (pkg install termux-api + Termux:API APK)")
+            print("[*] 7. Power Management   : [!] 'termux-wake-lock' missing (it is part of termux-tools: pkg reinstall termux-tools)")
 
     # 8. Virtual Environment Integrity
     if hasattr(sys, "base_prefix") and sys.prefix != sys.base_prefix:

@@ -96,7 +96,7 @@ The options are the camelCase forms: `lowMemoryMode`, `jitless`, `standaloneMode
 | `single_process` | All tabs in one process. On by default on Android 14+, which limits the number of child processes. |
 | `low_memory_mode` | 128 MB V8 heap and one renderer. |
 | `standalone_mode` | Temporary profile, removed on close, and flags against background throttling. |
-| `wake_lock` | Holds the Termux wake lock while the browser runs (`pkg install termux-api` and the Termux:API app). |
+| `wake_lock` | Holds the Termux wake lock while the browser runs and releases it afterwards, also if you had set it yourself: Termux has only one. |
 | `stealth` | Adds flags that hide the automation indicator. |
 | `bypass_tunnel`, `dns_server` | Resolves names by direct UDP queries to `dns_server` through a local proxy, for when a VPN breaks DNS. |
 
