@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## v2.0.3 (2026-12-29) — Exact version strings and current package names
+## v2.0.3 (2027-01-01) — Exact version strings and current package names
 
 ### Fixed
 - Closing the browser and the asynchronous cleaning stopped with an `AttributeError` on Python 3.8.
