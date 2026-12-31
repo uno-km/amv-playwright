@@ -180,9 +180,11 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
     x11_cmd = [pkg_bin, "install", "-y", "x11-repo"]
     try:
         # pkg takes minutes on a phone, so its output goes straight to the terminal.
+        # The package manager gets no time limit: a limit ends only the pkg script, apt goes on
+        # with the lock held, so every retry fails, and ending apt itself can break dpkg.
         # The update is what makes APT see chromium inside the x11 repository.
         for phase_cmd in (x11_cmd, [pkg_bin, "update", "-y"]):
-            res = subprocess.run(phase_cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
+            res = subprocess.run(phase_cmd)
             if res.returncode != 0:
                 print(f"[!] 'pkg {phase_cmd[1]}' exit code {res.returncode} (its output is above). Continuing.")
     except (OSError, subprocess.SubprocessError) as e:
@@ -199,57 +201,43 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
     print(f"[*] [Phase 2/2] Executing system package installation: {' '.join(cmd)}")
     
     for attempt in range(1, MAX_NETWORK_RETRIES + 1):
-        try:
-            res = subprocess.run(cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
-            if res.returncode == 0:
-                print("[+] System package installation succeeded.")
+        res = subprocess.run(cmd)
+        if res.returncode == 0:
+            print("[+] System package installation succeeded.")
+            return
+
+        # Tier 2: Attempt apt-get --fix-missing recovery if available
+        apt_bin = shutil.which("apt-get") or shutil.which("apt")
+        if apt_bin:
+            print(f"[!] 'pkg install' encountered errors. Attempting Tier 2 recovery with '{apt_bin} install --fix-missing'...")
+            fix_cmd = [apt_bin, "install", "-y", "--fix-missing"] + packages
+            fix_res = subprocess.run(fix_cmd)
+            if fix_res.returncode == 0:
+                print("[+] Tier 2 package recovery succeeded.")
                 return
 
-            # Tier 2: Attempt apt-get --fix-missing recovery if available
-            apt_bin = shutil.which("apt-get") or shutil.which("apt")
-            if apt_bin:
-                print(f"[!] 'pkg install' encountered errors. Attempting Tier 2 recovery with '{apt_bin} install --fix-missing'...")
-                fix_cmd = [apt_bin, "install", "-y", "--fix-missing"] + packages
-                fix_res = subprocess.run(fix_cmd, timeout=SUBPROCESS_TIMEOUT_SECONDS)
-                if fix_res.returncode == 0:
-                    print("[+] Tier 2 package recovery succeeded.")
-                    return
-
-            if attempt == MAX_NETWORK_RETRIES:
-                print("\n" + "=" * 65)
-                print(" [!] CRITICAL: Termux Package Mirror Error")
-                print(" 👉 Run 'termux-change-repo' in Termux to switch to a healthy mirror")
-                print("    (e.g., choose 'Mirrors by Tsinghua' or 'Mirrors by BFSU').")
-                print(" 👉 Then run: pkg update -y && amv-playwright-install")
-                print("=" * 65 + "\n")
-                msg = _format_error_report(
-                    phase="Native System Package Provisioning (pkg install)",
-                    reason=f"'pkg install' exited with non-zero status code {res.returncode} after {MAX_NETWORK_RETRIES} attempts (possible mirror 404 or network outage).",
-                    details="See the pkg output above.",
-                    remedies=[
-                        "Switch package mirror: Run 'termux-change-repo' and pick a fast mirror",
-                        "Update repository index: Run 'pkg update -y'",
-                        f"Attempt manual install: pkg install -y x11-repo && pkg update -y && pkg install -y {' '.join(packages)}",
-                        "Ensure your device has active internet access."
-                    ]
-                )
-                raise InstallationError(msg)
-            print(f"[!] pkg install failed with exit code {res.returncode}, see its output above "
-                  f"(attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying in {2 ** attempt}s...")
-            time.sleep(2 ** attempt)
-        except subprocess.TimeoutExpired as e:
-            if attempt == MAX_NETWORK_RETRIES:
-                msg = _format_error_report(
-                    phase="Native System Package Provisioning (pkg install)",
-                    reason=f"Subprocess timed out after {SUBPROCESS_TIMEOUT_SECONDS} seconds.",
-                    remedies=[
-                        "Check your network latency or mirror download speed.",
-                        "Run 'termux-change-repo' to select a faster geographic mirror."
-                    ]
-                )
-                raise InstallationError(msg) from e
-            print(f"[!] pkg install did not finish within {SUBPROCESS_TIMEOUT_SECONDS}s "
-                  f"(attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying...")
+        if attempt == MAX_NETWORK_RETRIES:
+            print("\n" + "=" * 65)
+            print(" [!] CRITICAL: Termux Package Mirror Error")
+            print(" 👉 Run 'termux-change-repo' in Termux to switch to a healthy mirror")
+            print("    (e.g., choose 'Mirrors by Tsinghua' or 'Mirrors by BFSU').")
+            print(" 👉 Then run: pkg update -y && amv-playwright-install")
+            print("=" * 65 + "\n")
+            msg = _format_error_report(
+                phase="Native System Package Provisioning (pkg install)",
+                reason=f"'pkg install' exited with non-zero status code {res.returncode} after {MAX_NETWORK_RETRIES} attempts (possible mirror 404 or network outage).",
+                details="See the pkg output above.",
+                remedies=[
+                    "Switch package mirror: Run 'termux-change-repo' and pick a fast mirror",
+                    "Update repository index: Run 'pkg update -y'",
+                    f"Attempt manual install: pkg install -y x11-repo && pkg update -y && pkg install -y {' '.join(packages)}",
+                    "Ensure your device has active internet access."
+                ]
+            )
+            raise InstallationError(msg)
+        print(f"[!] pkg install failed with exit code {res.returncode}, see its output above "
+              f"(attempt {attempt}/{MAX_NETWORK_RETRIES}). Retrying in {2 ** attempt}s...")
+        time.sleep(2 ** attempt)
 
 def install_playwright_wheel(version: Optional[str] = None) -> None:
     """Download architecture wheel with retry, rename to bypass platform checks, and install."""

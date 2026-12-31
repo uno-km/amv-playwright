@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## v2.0.3 (2027-01-01) — Exact version strings and current package names
 
 ### Fixed
+- `amv-playwright-install` failed where installing Chromium takes more than five minutes: it ended `pkg` after 300 seconds, `apt` kept running with the lock held, and every retry failed with a message about the mirror. Package installation has no time limit now.
 - `amv-playwright-install` checks the sha256 of the downloaded Playwright wheel against the value PyPI states, and installs nothing when it differs or is missing. Before, the download was installed unchecked.
 - Closing the browser and the asynchronous cleaning stopped with an `AttributeError` on Python 3.8.
 - Python and Node.js no longer take each other's running sessions for dead ones and end their browsers.

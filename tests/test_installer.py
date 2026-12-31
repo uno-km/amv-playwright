@@ -203,3 +203,18 @@ def test_wheel_without_matching_sha256_is_not_installed(monkeypatch, digests):
         install_playwright_wheel()
     assert "sha256" in str(exc_info.value)
     assert calls == []
+
+def test_package_manager_runs_without_time_limit(monkeypatch):
+    # A time limit ends the pkg script only: apt keeps the lock and every retry fails.
+    monkeypatch.setattr("shutil.which", lambda cmd: "/usr/bin/" + cmd if cmd in ("pkg", "apt-get") else None)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    calls = []
+
+    def run(cmd, *args, **kwargs):
+        calls.append(kwargs)
+        return MagicMock(returncode=0 if len(calls) > 3 else 1)
+
+    monkeypatch.setattr("subprocess.run", run)
+    install_system_dependencies()
+    assert len(calls) == 4  # x11-repo, update, pkg install (fails), apt-get --fix-missing
+    assert all("timeout" not in kwargs for kwargs in calls)
