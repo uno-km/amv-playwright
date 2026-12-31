@@ -1,5 +1,7 @@
 # Copyright (c) 2026 Uno Kim / AMEVA Foundation. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0 OR Commercial-License
+import hashlib
+import io
 import json
 import pytest
 from unittest.mock import MagicMock
@@ -7,6 +9,7 @@ from amv_playwright.installer import (
     resolve_latest_compatible_version,
     fetch_pypi_wheel_info,
     install_system_dependencies,
+    install_playwright_wheel,
     doctor,
     DEFAULT_PLAYWRIGHT_VERSION,
 )
@@ -160,3 +163,43 @@ def test_doctor_unhealthy_when_binary_missing(monkeypatch):
     monkeypatch.setattr("amv_playwright.installer.is_core_bundle_patched", lambda: True)
 
     assert doctor() is False
+
+WHEEL_BYTES = b"wheel bytes"
+
+def _fake_download(monkeypatch, digests):
+    """PyPI answers with `digests` for a wheel whose content is WHEEL_BYTES; returns the pip calls."""
+    info = json.dumps({"urls": [{
+        "filename": "playwright-1.48.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+        "url": "https://fake.pypi/playwright.whl",
+        "digests": digests,
+    }]}).encode("utf-8")
+
+    class Response(io.BytesIO):
+        status = 200
+
+    def urlopen(req, timeout=None):
+        return Response(WHEEL_BYTES if req.full_url.endswith(".whl") else info)
+
+    calls = []
+
+    def run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return MagicMock(returncode=0)
+
+    monkeypatch.setattr("amv_playwright.installer.get_cpu_architecture", lambda: "aarch64")
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("subprocess.run", run)
+    return calls
+
+def test_wheel_with_matching_sha256_is_installed(monkeypatch):
+    calls = _fake_download(monkeypatch, {"sha256": hashlib.sha256(WHEEL_BYTES).hexdigest()})
+    install_playwright_wheel()
+    assert len(calls) == 1 and "install" in calls[0]
+
+@pytest.mark.parametrize("digests", [{"sha256": "0" * 64}, {}])
+def test_wheel_without_matching_sha256_is_not_installed(monkeypatch, digests):
+    calls = _fake_download(monkeypatch, digests)
+    with pytest.raises(InstallationError) as exc_info:
+        install_playwright_wheel()
+    assert "sha256" in str(exc_info.value)
+    assert calls == []

@@ -6,6 +6,7 @@ Executes verifiable, fail-safe installation of native system packages,
 aarch64/x86_64 bypass wheels, and JS platform patches with exponential backoff and timeout enforcement.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -59,8 +60,8 @@ def resolve_latest_compatible_version() -> str:
         )
     return DEFAULT_PLAYWRIGHT_VERSION
 
-def fetch_pypi_wheel_info(version: Optional[str] = None) -> Tuple[str, str, str]:
-    """Query PyPI JSON API for the exact matching architecture wheel URL and filename.
+def _query_pypi_wheel(version: Optional[str] = None) -> Tuple[str, str, str, Optional[str]]:
+    """Query PyPI JSON API for the architecture wheel: URL, filename, version and sha256.
     
     Args:
         version: Specific version string. If None, defaults to known-good verified
@@ -89,7 +90,7 @@ def fetch_pypi_wheel_info(version: Optional[str] = None) -> Tuple[str, str, str]
                     if tag in filename and filename.endswith(".whl"):
                         download_url = item.get("url")
                         if download_url:
-                            return download_url, filename, target_version
+                            return download_url, filename, target_version, (item.get("digests") or {}).get("sha256")
 
             raise InstallationError(f"No suitable wheel with tag '{tag}' found on PyPI for version {target_version}")
 
@@ -99,6 +100,22 @@ def fetch_pypi_wheel_info(version: Optional[str] = None) -> Tuple[str, str, str]
             time.sleep(2 ** attempt)
 
     raise InstallationError("Exhausted retries resolving Playwright wheel.")
+
+def fetch_pypi_wheel_info(version: Optional[str] = None) -> Tuple[str, str, str]:
+    """URL, filename and version of the matching Playwright wheel, see _query_pypi_wheel."""
+    return _query_pypi_wheel(version)[:3]
+
+def _verify_sha256(path: str, expected: str) -> None:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(64 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected.lower():
+        raise InstallationError(_format_error_report(
+            phase="Playwright Wheel Verification",
+            reason=f"sha256 of the downloaded wheel is {digest.hexdigest()}, PyPI states {expected}. Nothing was installed.",
+            remedies=["Run the command again. If the value differs again, check the network or proxy in between."]
+        ))
 
 REQUIRED_TERMUX_SYSTEM_PACKAGES: List[str] = [
     "x11-repo",
@@ -237,7 +254,7 @@ def install_system_dependencies(include_build_tools: bool = False) -> None:
 def install_playwright_wheel(version: Optional[str] = None) -> None:
     """Download architecture wheel with retry, rename to bypass platform checks, and install."""
     try:
-        download_url, filename, resolved_version = fetch_pypi_wheel_info(version)
+        download_url, filename, resolved_version, sha256 = _query_pypi_wheel(version)
     except Exception as e:
         msg = _format_error_report(
             phase="Playwright Wheel Resolution from PyPI",
@@ -248,7 +265,13 @@ def install_playwright_wheel(version: Optional[str] = None) -> None:
             ]
         )
         raise InstallationError(msg) from e
-    
+
+    if not sha256:
+        raise InstallationError(_format_error_report(
+            phase="Playwright Wheel Verification",
+            reason=f"PyPI states no sha256 for {filename}, so the download cannot be checked. Nothing was installed."
+        ))
+
     with tempfile.TemporaryDirectory() as temp_dir:
         download_target = os.path.join(temp_dir, filename)
         renamed_target = os.path.join(temp_dir, f"playwright-{resolved_version}-py3-none-any.whl")
@@ -272,6 +295,8 @@ def install_playwright_wheel(version: Optional[str] = None) -> None:
                     )
                     raise InstallationError(msg) from e
                 time.sleep(2 ** attempt)
+
+        _verify_sha256(download_target, sha256)
 
         # Atomic rename to any platform
         os.replace(download_target, renamed_target)
