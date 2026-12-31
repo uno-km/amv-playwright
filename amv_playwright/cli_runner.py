@@ -5,15 +5,21 @@
 import argparse
 import subprocess
 import sys
+import threading
 from typing import Callable, List, Optional
 
 from .exceptions import TermuxPlaywrightError
 
 INTERRUPTED_EXIT_STATUS = 130
+# Set by the SIGINT handler of the reaper. Under asyncio.run() Ctrl+C cancels the task instead of
+# raising KeyboardInterrupt, and an error while the browser is closed replaces the cancellation.
+SIGINT_RECEIVED = threading.Event()
 
 
 def _follows_interrupt(err: Optional[BaseException]) -> bool:
     """Ctrl+C also ends the browser, and closing it then fails: that error hides the KeyboardInterrupt."""
+    if SIGINT_RECEIVED.is_set():
+        return True
     while err is not None:
         if isinstance(err, KeyboardInterrupt):
             return True
@@ -23,6 +29,7 @@ def _follows_interrupt(err: Optional[BaseException]) -> bool:
 
 def run_action(action: Callable[[], Optional[int]]) -> int:
     """Run an action: 0 (or its own status) on success, 1 on an expected error, 130 on Ctrl+C."""
+    SIGINT_RECEIVED.clear()
     try:
         status = action()
     except KeyboardInterrupt:

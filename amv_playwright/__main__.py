@@ -6,7 +6,7 @@
 import sys
 import argparse
 from amv_playwright import __version__
-from amv_playwright.cli_runner import INTERRUPTED_EXIT_STATUS, run_action
+from amv_playwright.cli_runner import INTERRUPTED_EXIT_STATUS, SIGINT_RECEIVED, _follows_interrupt, run_action
 from amv_playwright.installer import add_install_arguments, doctor, run_installation_pipeline
 from amv_playwright.patcher import cli_patch_core_bundle
 from amv_playwright.exceptions import TermuxPlaywrightError
@@ -17,7 +17,13 @@ def cli_crawl(url: str, selector: str = None, bypass_tunnel: bool = False, dns_s
     import asyncio
     from amv_playwright import async_playwright_termux, launch
 
+    def report(loop, context):
+        # After Ctrl+C the pending navigation fails too; that is not news.
+        if not SIGINT_RECEIVED.is_set():
+            loop.default_exception_handler(context)
+
     async def _run():
+        asyncio.get_running_loop().set_exception_handler(report)
         print(f"[*] amv-playwright crawl: {url}")
         if bypass_tunnel:
             print(f"[*] Bypass-Tunnel: ACTIVE (DNS: {dns_server})")
@@ -98,6 +104,7 @@ def main(argv=None):
     if args.command == "reap":
         return run_action(cli_reap_orphans)
     if args.command == "crawl":
+        SIGINT_RECEIVED.clear()
         try:
             cli_crawl(
                 url=args.url,
@@ -110,6 +117,9 @@ def main(argv=None):
             print("[-] Interrupted.", file=sys.stderr)
             return INTERRUPTED_EXIT_STATUS
         except Exception as err:
+            if _follows_interrupt(err):
+                print("[-] Interrupted.", file=sys.stderr)
+                return INTERRUPTED_EXIT_STATUS
             # Anything a web page or the network can cause: one line, the call log adds nothing here.
             reason = (str(err).strip() or type(err).__name__).splitlines()[0]
             print(f"[-] Crawl failed: {reason}", file=sys.stderr)

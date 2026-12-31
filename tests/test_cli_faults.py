@@ -3,6 +3,8 @@
 import asyncio
 import importlib
 import logging
+import os
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 
@@ -256,3 +258,27 @@ def test_other_errors_are_not_taken_for_an_interruption(monkeypatch, name):
     monkeypatch.setattr(module, action, broken)
     with pytest.raises(RuntimeError, match="something else"):
         getattr(module, script)([])
+
+CTRL_C_UNDER_ASYNCIO = """
+import asyncio, signal, sys
+from amv_playwright import __main__ as cli
+from amv_playwright.reaper import ProcessReaper
+
+async def crawl():
+    ProcessReaper._install_hooks_if_needed()  # as launch() does inside asyncio.run()
+    try:
+        signal.raise_signal(signal.SIGINT)
+        await asyncio.sleep(5)
+    finally:
+        raise RuntimeError("Browser.close: Connection closed while reading from the driver")
+
+cli.cli_crawl = lambda **kwargs: asyncio.run(crawl())
+sys.exit(cli.main(["crawl", "http://example.invalid/"]))
+"""
+
+
+def test_ctrl_c_while_crawl_runs_exits_130():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    done = subprocess.run([sys.executable, "-c", CTRL_C_UNDER_ASYNCIO], cwd=root, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 130, done.stderr
+    assert done.stderr.strip() == "[-] Interrupted."

@@ -21,7 +21,7 @@ import threading
 import logging
 import warnings
 from typing import Set, Optional, Callable, Dict, Any, List, Tuple
-from .cli_runner import run_command
+from .cli_runner import SIGINT_RECEIVED, run_command
 from .exceptions import ProcessLifecycleError
 
 logger = logging.getLogger(__name__)
@@ -466,8 +466,10 @@ class ProcessReaper:
             atexit.register(cls.kill_all_tracked)
 
             def _chained_signal_handler(signum, frame):
-                cls._signal_safe_kill_all()
                 prev_handler = cls._original_signal_handlers.get(signum)
+                if signum == signal.SIGINT and prev_handler != signal.SIG_IGN:
+                    SIGINT_RECEIVED.set()
+                cls._signal_safe_kill_all()
                 
                 # Critical: If parent ignored the signal, preserve SIG_IGN and do NOT exit!
                 if prev_handler == signal.SIG_IGN:
